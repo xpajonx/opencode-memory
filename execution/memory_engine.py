@@ -11,7 +11,7 @@ os.environ["CUDA_VISIBLE_DEVICES"] = ""
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
 import chromadb
-from sentence_transformers import SentenceTransformer
+from fastembed import TextEmbedding
 
 # Setup paths
 USER_HOME = Path("/home/xpajonx")
@@ -32,8 +32,8 @@ class MemoryEngine:
     @property
     def model(self):
         if self._model is None:
-            print("Loading sentence-transformers/all-MiniLM-L6-v2 on CPU...", file=sys.stderr)
-            self._model = SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
+            print("Loading BAAI/bge-small-en-v1.5 via fastembed...", file=sys.stderr)
+            self._model = TextEmbedding(model_name="BAAI/bge-small-en-v1.5")
         return self._model
 
     @property
@@ -282,7 +282,7 @@ class MemoryEngine:
 
                 # Generate embeddings
                 try:
-                    embeddings = model.encode(texts, show_progress_bar=False).tolist()
+                    embeddings = [[float(val) for val in e] for e in model.embed(texts)]
                     col.add(
                         ids=ids,
                         embeddings=embeddings,
@@ -319,7 +319,7 @@ class MemoryEngine:
             return []
 
         # Generate embedding for the query
-        query_vector = model.encode([query], show_progress_bar=False).tolist()[0]
+        query_vector = [[float(val) for val in e] for e in model.embed([query])][0]
 
         # Prepare filter
         where_filter = None
@@ -395,7 +395,7 @@ class MemoryEngine:
                     continue
                 
                 score = res["score"]
-                if score > 0.65 and src_path not in seen_paths:
+                if score > 0.50 and src_path not in seen_paths:
                     seen_paths.add(src_path)
                     
                     # Calculate relative path from target_dir to src_path

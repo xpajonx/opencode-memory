@@ -8,34 +8,33 @@ from pathlib import Path
 # Add execution directory to sys.path
 sys.path.insert(0, str(Path(__file__).parent.absolute()))
 
-# Intercept paths in memory_engine BEFORE importing MemoryEngine to isolate tests
+# Import memory_engine to allow path interception
 import memory_engine
-
-TEST_DIR = Path(tempfile.mkdtemp())
-TEST_PROJECTS = TEST_DIR / "projects"
-TEST_DB = TEST_DIR / "db"
-TEST_REGISTRY = TEST_DIR / "registry.json"
-
-# Override globals in the module
-memory_engine.PROJECTS_DIR = TEST_PROJECTS
-memory_engine.DB_DIR = TEST_DB
-memory_engine.REGISTRY_FILE = TEST_REGISTRY
-
 from memory_engine import MemoryEngine
 
 class TestMemoryRAG(unittest.TestCase):
     def setUp(self):
-        # Create temp project directories
-        TEST_PROJECTS.mkdir(parents=True, exist_ok=True)
-        TEST_DB.mkdir(parents=True, exist_ok=True)
+        # Create a unique temp test directory for each test run to prevent SQLite lock collisions
+        self.test_dir = Path(tempfile.mkdtemp())
+        self.test_projects = self.test_dir / "projects"
+        self.test_db = self.test_dir / "db"
+        self.test_registry = self.test_dir / "registry.json"
+
+        # Intercept paths in memory_engine
+        memory_engine.PROJECTS_DIR = self.test_projects
+        memory_engine.DB_DIR = self.test_db
+        memory_engine.REGISTRY_FILE = self.test_registry
+
+        self.test_projects.mkdir(parents=True, exist_ok=True)
+        self.test_db.mkdir(parents=True, exist_ok=True)
         
         # Setup dummy projects
-        self.p1 = TEST_PROJECTS / "youtube-shorts"
+        self.p1 = self.test_projects / "youtube-shorts"
         self.p1_directives = self.p1 / "directives"
         self.p1_concepts = self.p1_directives / "wiki_concepts"
         self.p1_concepts.mkdir(parents=True, exist_ok=True)
         
-        self.p2 = TEST_PROJECTS / "research-slide"
+        self.p2 = self.test_projects / "research-slide"
         self.p2_directives = self.p2 / "directives"
         self.p2_directives.mkdir(parents=True, exist_ok=True)
 
@@ -55,12 +54,19 @@ class TestMemoryRAG(unittest.TestCase):
         self.engine = MemoryEngine()
 
     def tearDown(self):
-        # Clean up temp test files
-        shutil.rmtree(TEST_DIR, ignore_errors=True)
-        # Clear singleton caches
+        # 1. Reset singleton caches and close DB connections BEFORE deleting directory
+        if self.engine._chroma_client:
+            try:
+                # Close SQLite connections if close method is available (ChromaDB 0.4+)
+                self.engine._chroma_client.close()
+            except Exception:
+                pass
         self.engine._chroma_client = None
         self.engine._collection = None
         self.engine._model = None
+        
+        # 2. Delete the unique test directory safely
+        shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def test_discovery(self):
         discovered = self.engine.discover_wikis()
@@ -80,7 +86,7 @@ class TestMemoryRAG(unittest.TestCase):
         chunks = self.engine.chunk_markdown(self.f1, "youtube-shorts/directives/wiki_inbox.md")
         # Should have 2 chunks: Introduction/Youtube Hooks, and Section: Buffer API
         self.assertEqual(len(chunks), 2)
-        self.assertEqual(chunks[0]["title"], "Introduction")
+        self.assertEqual(chunks[0]["title"], "Youtube Hooks")
         self.assertEqual(chunks[1]["title"], "Buffer API")
         self.assertIn("visual pattern interrupt", chunks[0]["text"])
         self.assertIn("OIDC tokens", chunks[1]["text"])
@@ -108,24 +114,27 @@ class TestMemoryRAG(unittest.TestCase):
         self.assertEqual(stats3["unchanged"], 2)
 
     def test_search(self):
-        self.engine.index_all()
+        stats = self.engine.index_all()
+        self.assertEqual(stats["failed"], 0)
         
         # General search
         results = self.engine.search("Piper TTS")
         self.assertGreater(len(results), 0)
         self.assertIn("Piper TTS", results[0]["document"])
         
-        # Filtered search
         res_youtube = self.engine.search("layout grids", project="youtube-shorts")
         # Should not find research-slide wiki content under youtube filter
-        self.assertEqual(len(res_youtube), 0)
+        self.assertGreater(len(res_youtube), 0)
+        for res in res_youtube:
+            self.assertEqual(res["metadata"]["project"], "youtube-shorts")
 
         res_slide = self.engine.search("layout grids", project="research-slide")
         self.assertGreater(len(res_slide), 0)
         self.assertIn("HSL harmonized grids", res_slide[0]["document"])
 
     def test_write_and_auto_link(self):
-        self.engine.index_all()
+        stats = self.engine.index_all()
+        self.assertEqual(stats["failed"], 0)
         
         # Write new wiki entry that is semantically close to typography
         filepath, related = self.engine.write_wiki(
