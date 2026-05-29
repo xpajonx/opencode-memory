@@ -47,7 +47,7 @@ graph TB
 ### Key Pillars:
 1. **Wiki stays per-project** — No migration or centralization. Wikis are scattered across directories. The engine crawls, parses, and maintains a unified index.
 2. **Native opencode subagent** — Registers as `@memory` with strict, secure shell access boundaries.
-3. **Local & Free Embeddings** — Powered by `chromadb` + `sentence-transformers/all-MiniLM-L6-v2` running entirely on your CPU with **0 API cost**.
+3. **Local & Free Embeddings** — Powered by `chromadb` + `fastembed` (`BAAI/bge-small-en-v1.5`) running via ONNX Runtime on your CPU with **0 API cost** and **no PyTorch footprint**.
 4. **Markdown as Source of Truth** — Your files stay in Git-friendly markdown. The vector database is simply a volatile search index that can be rebuilt instantly.
 5. **Smart Auto-Linking** — Writing a new wiki entry automatically queries semantic neighbors and links them under a `## Related Knowledge` section.
 
