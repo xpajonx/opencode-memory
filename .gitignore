@@ -1,0 +1,5 @@
+.venv/
+.local_vector_db/
+__pycache__/
+*.pyc
+wiki_registry.json
