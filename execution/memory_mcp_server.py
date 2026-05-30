@@ -29,17 +29,51 @@ def memory_search(query: str, k: int = 3, project: str = "") -> str:
 
 @mcp.tool()
 def memory_write(project: str, filename: str, content: str) -> str:
+    from pathlib import Path
+    import os
+
+    project_dir = engine.PROJECTS_DIR / project
+    if not project_dir.exists():
+        return f"Error: Project directory {project_dir} does not exist."
+
+    directives_dir = project_dir / "directives"
+    target_dir = directives_dir / "wiki_concepts" if (directives_dir / "wiki_concepts").exists() else directives_dir
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    if not filename.endswith(".md"):
+        filename += ".md"
+    filepath = target_dir / filename
+    filepath.write_text(content.strip())
+
+    related_links = []
     try:
-        filepath, related = engine.write_wiki(project, filename, content)
+        search_query = filename.replace(".md", "").replace("_", " ")
+        results = engine.search(query=search_query, k=4, project=None)
+        seen = set()
+        for res in results:
+            src = Path(res["metadata"]["source"])
+            if src == filepath or src in seen:
+                continue
+            seen.add(src)
+            if res["score"] > 0.50:
+                rel = os.path.relpath(src, start=target_dir).replace("\\", "/")
+                related_links.append(f"- [{src.name}]({rel}) (Similarity: {res['score']:.2f})")
     except Exception as e:
-        return f"Error: {e}"
+        related_links = []
+
+    if related_links:
+        filepath.write_text(filepath.read_text() + "\n\n## Related Knowledge\n" + "\n".join(related_links) + "\n")
+
+    s = engine.index_all()
+
     lines = [f"[MEMORY WRITE: Saved to {filepath}]"]
-    if related:
-        lines.append(f"[AUTO-LINKED: {len(related)} related docs]")
-        for link in related:
+    if related_links:
+        lines.append(f"[AUTO-LINKED: {len(related_links)} related docs]")
+        for link in related_links:
             lines.append(f"  {link}")
     else:
         lines.append("[AUTO-LINKED: 0 related docs]")
+    lines.append(f"[INDEX: {s['new']} new, {s['updated']} updated]")
     return "\n".join(lines)
 
 @mcp.tool()
