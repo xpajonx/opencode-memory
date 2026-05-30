@@ -14,7 +14,7 @@ import chromadb
 from fastembed import TextEmbedding
 
 # Setup paths
-USER_HOME = Path("/home/xpajonx")
+USER_HOME = Path.home()
 MEMORY_DIR = USER_HOME / ".config" / "opencode" / "memory"
 DB_DIR = MEMORY_DIR / ".local_vector_db"
 REGISTRY_FILE = MEMORY_DIR / "wiki_registry.json"
