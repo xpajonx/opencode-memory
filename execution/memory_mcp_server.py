@@ -11,42 +11,67 @@ from memory_engine import MemoryEngine
 from fastmcp import FastMCP
 
 engine = MemoryEngine()
-# Pre-warm: eagerly load the embedding model so first tool call is instant
 _ = engine.model
 
 mcp = FastMCP("memory")
 
 
-@mcp.tool()
-def memory_discover(project: str) -> str:
-    """Locate wiki folders inside a project's directives/. Returns paths to wiki_inbox.md and wiki_concepts/."""
-    project_dir = mem.PROJECTS_DIR / project
-    if not project_dir.exists():
-        return f"Error: Project directory {project_dir} does not exist."
-
-    directives_dir = project_dir / "directives"
-    if not directives_dir.exists():
+def _wiki_paths(project: str) -> dict | str:
+    """Detect which wiki naming convention a project uses.
+    Returns {inbox, concepts} or an error string."""
+    directives = mem.PROJECTS_DIR / project / "directives"
+    if not directives.exists():
         return f"Error: No directives/ folder in {project}"
 
-    inbox = directives_dir / "wiki_inbox.md"
-    concepts_dir = directives_dir / "wiki_concepts"
+    design_inbox = directives / "design_wiki.md"
+    design_concepts = directives / "design_wiki_concepts"
+    wiki_inbox = directives / "wiki_inbox.md"
+    wiki_concepts = directives / "wiki_concepts"
+
+    # Prefer design_wiki* convention if inbox exists (has agent instructions)
+    if design_inbox.exists() or design_concepts.exists():
+        return {
+            "inbox": design_inbox,
+            "concepts": design_concepts,
+            "variant": "design_wiki",
+        }
+
+    return {
+        "inbox": wiki_inbox,
+        "concepts": wiki_concepts,
+        "variant": "wiki",
+    }
+
+
+@mcp.tool()
+def memory_discover(project: str) -> str:
+    paths = _wiki_paths(project)
+    if isinstance(paths, str):
+        return paths
 
     lines = [f"[MEMORY DISCOVER: {project}]"]
+    inbox = paths["inbox"]
+    concepts = paths["concepts"]
+
     if inbox.exists():
-        lines.append(f"Inbox: {inbox}")
+        size = len(inbox.read_text())
+        lines.append(f"Inbox: {inbox} ({size} chars)")
     else:
         lines.append(f"Inbox: {inbox} (not yet created)")
-    if concepts_dir.exists():
-        subdirs = sorted(d.name for d in concepts_dir.iterdir() if d.is_dir())
+
+    if concepts.exists():
+        subdirs = sorted(d.name for d in concepts.iterdir() if d.is_dir())
         if subdirs:
-            lines.append(f"Categories ({len(subdirs)}):")
+            lines.append(f"Concepts ({len(subdirs)} categories):")
             for s in subdirs:
-                files = [f.name for f in (concepts_dir / s).iterdir() if f.suffix == ".md"]
+                files = [f.name for f in (concepts / s).iterdir() if f.suffix == ".md"]
                 lines.append(f"  {s}/ ({len(files)} files)")
         else:
-            lines.append(f"wiki_concepts/: empty")
+            lines.append("Concepts: empty")
     else:
-        lines.append(f"wiki_concepts/: (not yet created)")
+        lines.append("Concepts: (not yet created)")
+
+    lines.append(f"Convention: {paths['variant']}")
     return "\n".join(lines)
 
 
@@ -70,7 +95,6 @@ def memory_search(query: str, k: int = 3, project: str = "") -> str:
 
 @mcp.tool()
 def memory_list(project: str = "") -> str:
-    """List all indexed files, optionally filtered by project."""
     try:
         registry = engine.load_registry()
     except Exception as e:
@@ -103,24 +127,19 @@ def memory_list(project: str = "") -> str:
 
 @mcp.tool()
 def memory_delete(path: str) -> str:
-    """Delete a wiki file from disk and remove its chunks from the index.
-    Path is relative to ~/projects, e.g. 'research-slide/directives/some-note.md'."""
     full_path = mem.PROJECTS_DIR / path
     if not full_path.exists():
         return f"Error: {full_path} does not exist."
-
     try:
         col = engine.collection
         existing = col.get(where={"source": str(full_path)})
         if existing and existing["ids"]:
             col.delete(ids=existing["ids"])
         full_path.unlink()
-
         registry = engine.load_registry()
         if str(full_path) in registry:
             del registry[str(full_path)]
             engine.save_registry(registry)
-
         return f"[MEMORY DELETE: Removed {path}]"
     except Exception as e:
         return f"Error deleting {path}: {e}"
@@ -128,43 +147,45 @@ def memory_delete(path: str) -> str:
 
 @mcp.tool()
 def memory_inbox_write(project: str, content: str) -> str:
-    """Append raw learning content to wiki_inbox.md for later organization."""
-    project_dir = mem.PROJECTS_DIR / project
-    if not project_dir.exists():
-        return f"Error: Project directory {project_dir} does not exist."
+    paths = _wiki_paths(project)
+    if isinstance(paths, str):
+        return paths
 
-    inbox = project_dir / "directives" / "wiki_inbox.md"
+    inbox = paths["inbox"]
     inbox.parent.mkdir(parents=True, exist_ok=True)
 
     timestamp = time.strftime("%Y-%m-%d %H:%M")
-    entry = f"\n## Ingest {timestamp}\n\n{content.strip()}\n"
-    inbox.write_text(inbox.read_text() + entry) if inbox.exists() else inbox.write_text(f"# Wiki Inbox\n{entry}")
+    if inbox.exists():
+        inbox.write_text(inbox.read_text() + f"\n## Ingest {timestamp}\n\n{content.strip()}\n")
+    else:
+        label = "Design Wiki" if paths["variant"] == "design_wiki" else "Wiki"
+        inbox.write_text(f"# {label} Inbox\n## Ingest {timestamp}\n\n{content.strip()}\n")
 
     return f"[MEMORY INBOX: Appended to {inbox}]"
 
 
 @mcp.tool()
 def memory_inbox_read(project: str) -> str:
-    """Read the current wiki_inbox.md content."""
-    inbox = mem.PROJECTS_DIR / project / "directives" / "wiki_inbox.md"
-    if not inbox.exists():
+    paths = _wiki_paths(project)
+    if isinstance(paths, str):
+        return paths
+    if not paths["inbox"].exists():
         return "[MEMORY INBOX: Empty]"
-    return inbox.read_text()
+    return paths["inbox"].read_text()
 
 
 @mcp.tool()
 def memory_write(project: str, filename: str, content: str) -> str:
-    """Write a new wiki entry directly to wiki_concepts/. Creates the file and indexes it."""
-    project_dir = mem.PROJECTS_DIR / project
-    if not project_dir.exists():
-        return f"Error: Project directory {project_dir} does not exist."
+    paths = _wiki_paths(project)
+    if isinstance(paths, str):
+        return paths
 
-    targets_dir = project_dir / "directives" / "wiki_concepts"
-    targets_dir.mkdir(parents=True, exist_ok=True)
+    concepts_dir = paths["concepts"]
+    concepts_dir.mkdir(parents=True, exist_ok=True)
 
     if not filename.endswith(".md"):
         filename += ".md"
-    filepath = targets_dir / filename
+    filepath = concepts_dir / filename
     filepath.write_text(content.strip())
 
     related_links = []
@@ -178,7 +199,7 @@ def memory_write(project: str, filename: str, content: str) -> str:
                 continue
             seen.add(src)
             if res["score"] > 0.50:
-                rel = os.path.relpath(src, start=targets_dir).replace("\\", "/")
+                rel = os.path.relpath(src, start=concepts_dir).replace("\\", "/")
                 related_links.append(f"- [{src.name}]({rel}) (Similarity: {res['score']:.2f})")
     except Exception:
         pass
@@ -201,36 +222,32 @@ def memory_write(project: str, filename: str, content: str) -> str:
 
 @mcp.tool()
 def memory_organize(project: str) -> str:
-    """Organize wiki_inbox.md: parse into concepts, file into wiki_concepts/<category>/, add wikilinks, clear inbox."""
-    project_dir = mem.PROJECTS_DIR / project
-    if not project_dir.exists():
-        return f"Error: Project directory {project_dir} does not exist."
+    paths = _wiki_paths(project)
+    if isinstance(paths, str):
+        return paths
 
-    inbox = project_dir / "directives" / "wiki_inbox.md"
-    if not inbox.exists():
-        return "[MEMORY ORGANIZE: No wiki_inbox.md found]"
-
-    source = inbox.read_text().strip()
-    if not source:
-        return "[MEMORY ORGANIZE: Inbox is empty]"
-
-    concepts_dir = project_dir / "directives" / "wiki_concepts"
+    inbox = paths["inbox"]
+    concepts_dir = paths["concepts"]
     concepts_dir.mkdir(parents=True, exist_ok=True)
 
+    if not inbox.exists():
+        return f"[MEMORY ORGANIZE: No inbox found ({paths['variant']})]"
+
+    source = inbox.read_text().strip()
+    if not source or len(source) < 20:
+        return "[MEMORY ORGANIZE: Inbox is empty]"
+
     sections = re.split(r"\n##\s+", source)
-    if not sections or (len(sections) == 1 and "Wiki Inbox" in sections[0]):
+    if len(sections) <= 1:
         return "[MEMORY ORGANIZE: No concept sections found in inbox]"
 
-    header = sections.pop(0)  # "# Wiki Inbox" preamble
-
+    sections.pop(0)
     processed = []
-    skipped = []
 
     for section in sections:
         lines = section.strip().split("\n")
         title = lines[0].strip() if lines else "untitled"
         body = "\n".join(lines[1:]).strip()
-
         if not title or not body:
             continue
 
@@ -239,18 +256,15 @@ def memory_organize(project: str) -> str:
             safe_name = f"concept_{int(time.time())}"
 
         cats = sorted(d.name for d in concepts_dir.iterdir() if d.is_dir())
-
         best_cat = None
         best_score = 0.0
         if cats:
             try:
-                cat_queries = [f"concept about {c.replace('_', ' ')}" for c in cats]
-                cat_embeddings = list(engine.model.embed(cat_queries))
-                concept_embedding = list(engine.model.embed([f"{title}: {body[:200]}"]))[0]
-
-                for i, cat_emb in enumerate(cat_embeddings):
-                    sim = sum(a * b for a, b in zip(concept_embedding, cat_emb)) / (
-                        (sum(a * a for a in concept_embedding) ** 0.5) * (sum(b * b for b in cat_emb) ** 0.5) + 1e-10
+                cat_embs = list(engine.model.embed([f"concept about {c.replace('_', ' ')}" for c in cats]))
+                concept_emb = list(engine.model.embed([f"{title}: {body[:200]}"]))[0]
+                for i, emb in enumerate(cat_embs):
+                    sim = sum(a * b for a, b in zip(concept_emb, emb)) / (
+                        (sum(a * a for a in concept_emb) ** 0.5) * (sum(b * b for b in emb) ** 0.5) + 1e-10
                     )
                     if sim > best_score:
                         best_score = sim
@@ -278,35 +292,30 @@ def memory_organize(project: str) -> str:
         except Exception:
             pass
 
-        concept_content = f"# {title}\n\n{body}\n"
+        content = f"# {title}\n\n{body}\n"
         if related_links:
-            concept_content += "\n## Related\n" + "\n".join(related_links) + "\n"
-
-        concept_content += f"\n---\n*Organized from inbox on {time.strftime('%Y-%m-%d %H:%M')}*\n"
+            content += "\n## Related\n" + "\n".join(related_links) + "\n"
+        content += f"\n---\n*Organized from inbox on {time.strftime('%Y-%m-%d %H:%M')}*\n"
 
         concept_file = cat_dir / f"{safe_name}.md"
-        concept_file.write_text(concept_content)
+        concept_file.write_text(content)
 
         link_ref = f"[[{safe_name}]]"
         for ef in existing_files:
-            existing_content = ef.read_text()
-            if link_ref not in existing_content and title not in existing_content:
-                ef.write_text(existing_content.rstrip() + f"\n- {link_ref} — {title}\n")
-                if ef not in related_links:
-                    pass  # already linked above
+            if link_ref not in ef.read_text():
+                ef.write_text(ef.read_text().rstrip() + f"\n- {link_ref} — {title}\n")
 
-        processed.append(f"  {concept_file} {'→ ' + best_cat if best_cat else ''}")
+        processed.append(f"  {concept_file}")
 
-    inbox.write_text("# Wiki Inbox\n")
+    label = "Design Wiki" if paths["variant"] == "design_wiki" else "Wiki"
+    inbox.write_text(f"# {label} Inbox\n")
     s = engine.index_all()
 
     lines = [f"[MEMORY ORGANIZE: Filed {len(processed)} concepts into {project}]"]
     for p in processed:
         lines.append(p)
-    if skipped:
-        lines.append(f"[Skipped: {len(skipped)}]")
     lines.append(f"[INDEX: {s['new']} new, {s['updated']} updated]")
-    lines.append(f"[Inbox cleared]")
+    lines.append("[Inbox cleared]")
     return "\n".join(lines)
 
 
