@@ -171,13 +171,14 @@ class MemoryEngine:
 
         formatted_chunks = []
         for idx, chunk in enumerate(chunks):
-            # Prepend context to section to enhance retrieval quality
             section_text = f"Document: {rel_path}\nSection: {chunk['title']}\n\n{chunk['text']}"
+            links = list(set(re.findall(r"\[\[([^\]]+)\]\]", chunk["text"])))
             formatted_chunks.append({
                 "chunk_id": f"{rel_path}#chunk_{idx}",
                 "text": section_text,
                 "title": chunk["title"],
-                "raw_body": chunk["text"]
+                "raw_body": chunk["text"],
+                "linked_concepts": links
             })
 
         return formatted_chunks
@@ -277,7 +278,8 @@ class MemoryEngine:
                     "category": info["category"],
                     "subcategory": info["subcategory"],
                     "title": c["title"],
-                    "content_hash": new_hash
+                    "content_hash": new_hash,
+                    "linked_concepts": ",".join(c["linked_concepts"])
                 } for c in chunks]
 
                 # Generate embeddings
@@ -310,18 +312,15 @@ class MemoryEngine:
         return stats
 
     def search(self, query: str, k: int = 3, project: str = None) -> List[Dict[str, Any]]:
-        """Semantic search across indexed wikis, optionally filtered by project."""
+        """Semantic search across indexed wikis with wikilink expansion."""
         col = self.collection
         model = self.model
 
-        # Check if collection is empty
         if col.count() == 0:
             return []
 
-        # Generate embedding for the query
         query_vector = [[float(val) for val in e] for e in model.embed([query])][0]
 
-        # Prepare filter
         where_filter = None
         if project:
             where_filter = {"project": project}
@@ -336,13 +335,48 @@ class MemoryEngine:
         if not results or not results["ids"] or not results["ids"][0]:
             return []
 
+        seen_ids = set()
         for i in range(len(results["ids"][0])):
+            doc_id = results["ids"][0][i]
+            if doc_id in seen_ids:
+                continue
+            seen_ids.add(doc_id)
+            meta = results["metadatas"][0][i]
             formatted.append({
-                "id": results["ids"][0][i],
+                "id": doc_id,
                 "document": results["documents"][0][i],
-                "metadata": results["metadatas"][0][i],
-                "score": 1 - results["distances"][0][i]  # Convert distance to similarity score
+                "metadata": meta,
+                "score": 1 - results["distances"][0][i]
             })
+
+        expanded_sources = set()
+        for res in formatted:
+            links = res["metadata"].get("linked_concepts", "")
+            if not links:
+                continue
+            for concept in links.split(","):
+                concept = concept.strip()
+                if not concept:
+                    continue
+                linked = col.get(where={"$contains": concept})
+                if linked and linked["ids"]:
+                    for j, linked_id in enumerate(linked["ids"]):
+                        if linked_id in seen_ids:
+                            continue
+                        is_rel = (
+                            linked["metadatas"][j].get("rel_path", "")
+                            != res["metadata"].get("rel_path", "")
+                        )
+                        if not is_rel:
+                            continue
+                        seen_ids.add(linked_id)
+                        expanded_sources.add(linked["metadatas"][j].get("rel_path", ""))
+                        formatted.append({
+                            "id": linked_id,
+                            "document": linked["documents"][j],
+                            "metadata": linked["metadatas"][j],
+                            "score": res["score"] * 0.9
+                        })
 
         return formatted
 

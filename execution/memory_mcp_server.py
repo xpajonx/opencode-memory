@@ -84,10 +84,18 @@ def memory_search(query: str, k: int = 3, project: str = "") -> str:
     if not results:
         return "[MEMORY SEARCH: 0 results]"
     lines = [f"[MEMORY SEARCH: {len(results)} results for \"{query}\"]"]
+    direct_count = sum(1 for r in results if r["score"] > 0.8)
+    linked_count = len(results) - direct_count
+    if linked_count > 0:
+        lines.append(f"[Direct: {direct_count} | Linked via wikilinks: {linked_count}]")
     for res in results:
         meta = res["metadata"]
+        tag = "DIRECT" if res["score"] > 0.8 else "LINKED"
         lines.append("---")
-        lines.append(f"[Source: {meta['rel_path']} | Project: {meta['project']} | Score: {res['score']:.4f}]")
+        lines.append(f"[{tag}] [Source: {meta['rel_path']} | Project: {meta['project']} | Score: {res['score']:.4f}]")
+        links = meta.get("linked_concepts", "")
+        if links:
+            lines.append(f"[Wikilinks: {links}]")
         lines.append(res["document"])
     lines.append("---\n[NO MORE RESULTS]")
     return "\n".join(lines)
