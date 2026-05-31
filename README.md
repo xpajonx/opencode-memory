@@ -42,7 +42,7 @@ graph TB
 
 ### Key Pillars
 1. **Dynamic Pre-Injection (Option A)** — On session startup, the agent reads `progress.md` and `session-handoff.md`, performs a background semantic search, and dynamically preloads key wiki concepts into its active brain state.
-2. **Double-Border TUI Console Visualizer** — Renders stunning double-lined Unicode status dashboards (`╔═══╗`) in real-time, detailing search statistics, project initializations, and organization details inside the agent's chat stdout.
+2. **Visual Process Panels** — Renders stunning double-lined Unicode status panels (`╔═══╗`) in real-time, detailing search statistics, project initializations, and organization details inside the agent's chat stdout.
 3. **Sparse + Dense Hybrid Search** — Integrates fast dense embeddings (`BAAI/bge-small-en-v1.5` via ONNX) with pure-Python sparse keyword scoring (BM25) to guarantee 100% exact term accuracy (APIs, function names, configurations).
 4. **Harness Auto-Bootstrapper** — Single-command bootstrap creates standard Harness Engineering 3-layer layouts (`directives/`, `execution/`, `state/`, `project/`) and standard lifecycle files (`AGENTS.md`, `CLAUDE.md`) in blank repositories.
 5. **Smart Concept Consolidation** — Multi-file deduplication maintainer that scans wiki folders, identifies overlapping files, merges paragraphs cleanly, and removes redundant copies automatically.
@@ -50,7 +50,7 @@ graph TB
 
 ---
 
-## UI Console TUI Dashboard Example
+## Visual Console Panel Example
 
 All tool results are formatted with professional terminal styling:
 
