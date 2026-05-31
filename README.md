@@ -11,9 +11,9 @@ Keeps a persistent hybrid vector and keyword index of your per-project wiki mark
 ```mermaid
 graph TB
     subgraph "Your Projects"
-        YT["youtube-shorts/directives/wiki_*.md"]
-        RS["research-slide/directives/design_wiki.md"]
-        AL["AI Learning Hub/courses/**/*.md"]
+        YT["project-alpha/directives/wiki_*.md"]
+        RS["project-beta/directives/design_wiki.md"]
+        AL["learning-hub/courses/**/*.md"]
     end
 
     subgraph "opencode-memory Engine (~/.config/opencode/memory/)"
