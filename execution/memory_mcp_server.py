@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).parent.absolute()))
 import memory_engine as mem
 from memory_engine import MemoryEngine
 from fastmcp import FastMCP
+from tui_renderer import TUIRenderer
 
 engine = MemoryEngine()
 _ = engine.model
@@ -28,7 +29,6 @@ def _wiki_paths(project: str) -> dict | str:
     wiki_inbox = directives / "wiki_inbox.md"
     wiki_concepts = directives / "wiki_concepts"
 
-    # Prefer design_wiki* convention if inbox exists (has agent instructions)
     if design_inbox.exists() or design_concepts.exists():
         return {
             "inbox": design_inbox,
@@ -45,70 +45,70 @@ def _wiki_paths(project: str) -> dict | str:
 
 @mcp.tool()
 def memory_discover(project: str) -> str:
+    """Discover wiki files and naming convention for a project."""
     paths = _wiki_paths(project)
     if isinstance(paths, str):
-        return paths
+        return TUIRenderer.render_panel(f"Discover: {project}", [paths], status="info")
 
-    lines = [f"[MEMORY DISCOVER: {project}]"]
     inbox = paths["inbox"]
     concepts = paths["concepts"]
 
+    lines = []
     if inbox.exists():
         size = len(inbox.read_text())
-        lines.append(f"Inbox: {inbox} ({size} chars)")
+        lines.append(f"Inbox: {inbox.name} ({size} chars)")
     else:
-        lines.append(f"Inbox: {inbox} (not yet created)")
+        lines.append(f"Inbox: {inbox.name} (not yet created)")
 
     if concepts.exists():
         subdirs = sorted(d.name for d in concepts.iterdir() if d.is_dir())
         if subdirs:
-            lines.append(f"Concepts ({len(subdirs)} categories):")
+            lines.append(f"Concepts ({len(subdirs)} subcategories):")
             for s in subdirs:
                 files = [f.name for f in (concepts / s).iterdir() if f.suffix == ".md"]
                 lines.append(f"  {s}/ ({len(files)} files)")
         else:
-            lines.append("Concepts: empty")
+            lines.append("Concepts: (empty)")
     else:
         lines.append("Concepts: (not yet created)")
 
-    lines.append(f"Convention: {paths['variant']}")
-    return "\n".join(lines)
+    lines.append(f"Convention variant: {paths['variant']}")
+    return TUIRenderer.render_panel(f"Discover: {project}", lines, status="stats")
 
 
 @mcp.tool()
 def memory_search(query: str, k: int = 3, project: str = "") -> str:
+    """Semantic & Hybrid search across indexed wikis."""
     try:
         results = engine.search(query, k=k, project=project or None)
     except Exception as e:
-        return f"Error: {e}"
+        return TUIRenderer.render_panel("Search Failure", [f"Error: {e}"], status="error")
+        
     if not results:
-        return "[MEMORY SEARCH: 0 results]"
-    lines = [f"[MEMORY SEARCH: {len(results)} results for \"{query}\"]"]
-    direct_count = sum(1 for r in results if r["score"] > 0.8)
-    linked_count = len(results) - direct_count
-    if linked_count > 0:
-        lines.append(f"[Direct: {direct_count} | Linked via wikilinks: {linked_count}]")
-    for res in results:
+        return TUIRenderer.render_panel("Search: 0 results", [f"No matching documents for: '{query}'"], status="search")
+        
+    lines = [f"Query: \"{query}\"", f"Candidates returned: {len(results)}", ""]
+    
+    for idx, res in enumerate(results):
         meta = res["metadata"]
-        tag = "DIRECT" if res["score"] > 0.8 else "LINKED"
-        lines.append("---")
-        lines.append(f"[{tag}] [Source: {meta['rel_path']} | Project: {meta['project']} | Score: {res['score']:.4f}]")
-        links = meta.get("linked_concepts", "")
-        if links:
-            lines.append(f"[Wikilinks: {links}]")
-        lines.append(res["document"])
-    lines.append("---\n[NO MORE RESULTS]")
-    return "\n".join(lines)
+        lines.append(f"{idx+1}. [{meta['rel_path']}] (Similarity: {res['score']:.4f})")
+        lines.append(f"   Title: {meta.get('title', 'Unknown')}")
+        lines.append(f"   Excerpt: {res['document'][:180].replace(chr(10), ' ')}...")
+        lines.append("")
+        
+    return TUIRenderer.render_panel("Semantic Search Results", lines, status="search")
 
 
 @mcp.tool()
 def memory_list(project: str = "") -> str:
+    """List indexed memory files."""
     try:
         registry = engine.load_registry()
     except Exception as e:
-        return f"Error: {e}"
+        return TUIRenderer.render_panel("List Failure", [f"Error: {e}"], status="error")
+        
     if not registry:
-        return "[MEMORY LIST: 0 files]"
+        return TUIRenderer.render_panel("List: 0 files", ["No files indexed in the local database."], status="info")
 
     files_by_project = {}
     for file_path, hash_val in registry.items():
@@ -123,21 +123,23 @@ def memory_list(project: str = "") -> str:
         files_by_project.setdefault(proj, []).append((str(rel_path), hash_val[:8]))
 
     if not files_by_project:
-        return f"[MEMORY LIST: 0 files for project \"{project}\"]"
+        return TUIRenderer.render_panel(f"List: {project}", [f"No files indexed for project '{project}'"], status="info")
 
-    lines = [f"[MEMORY LIST: {sum(len(v) for v in files_by_project.values())} files]"]
+    lines = []
     for proj in sorted(files_by_project):
-        lines.append(f"  {proj}/ ({len(files_by_project[proj])} files)")
+        lines.append(f"📁 {proj}/ ({len(files_by_project[proj])} files):")
         for rel_path, h in sorted(files_by_project[proj]):
-            lines.append(f"    {rel_path}")
-    return "\n".join(lines)
+            lines.append(f"  📄 {rel_path} (sha: {h})")
+            
+    return TUIRenderer.render_panel("Indexed Files List", lines, status="stats")
 
 
 @mcp.tool()
 def memory_delete(path: str) -> str:
+    """Delete a memory file from storage and index."""
     full_path = mem.PROJECTS_DIR / path
     if not full_path.exists():
-        return f"Error: {full_path} does not exist."
+        return TUIRenderer.render_panel("Delete Failure", [f"Error: {path} does not exist."], status="error")
     try:
         col = engine.collection
         existing = col.get(where={"source": str(full_path)})
@@ -148,16 +150,17 @@ def memory_delete(path: str) -> str:
         if str(full_path) in registry:
             del registry[str(full_path)]
             engine.save_registry(registry)
-        return f"[MEMORY DELETE: Removed {path}]"
+        return TUIRenderer.render_panel("Memory Deleted", [f"Successfully removed {path} from filesystem and DB."], status="ok")
     except Exception as e:
-        return f"Error deleting {path}: {e}"
+        return TUIRenderer.render_panel("Delete Failure", [f"Error deleting {path}: {e}"], status="error")
 
 
 @mcp.tool()
 def memory_inbox_write(project: str, content: str) -> str:
+    """Append a learning block to the project's memory inbox."""
     paths = _wiki_paths(project)
     if isinstance(paths, str):
-        return paths
+        return TUIRenderer.render_panel("Inbox Append Failure", [paths], status="error")
 
     inbox = paths["inbox"]
     inbox.parent.mkdir(parents=True, exist_ok=True)
@@ -169,24 +172,29 @@ def memory_inbox_write(project: str, content: str) -> str:
         label = "Design Wiki" if paths["variant"] == "design_wiki" else "Wiki"
         inbox.write_text(f"# {label} Inbox\n## Ingest {timestamp}\n\n{content.strip()}\n")
 
-    return f"[MEMORY INBOX: Appended to {inbox}]"
+    return TUIRenderer.render_panel("Inbox Appended", [f"Appended entry to {inbox.name} successfully."], status="write")
 
 
 @mcp.tool()
 def memory_inbox_read(project: str) -> str:
+    """Read the current project's memory inbox content."""
     paths = _wiki_paths(project)
     if isinstance(paths, str):
-        return paths
+        return TUIRenderer.render_panel("Inbox Read Failure", [paths], status="error")
+        
     if not paths["inbox"].exists():
-        return "[MEMORY INBOX: Empty]"
-    return paths["inbox"].read_text()
+        return TUIRenderer.render_panel("Inbox Empty", ["Inbox file does not exist yet."], status="info")
+        
+    lines = paths["inbox"].read_text().split("\n")
+    return TUIRenderer.render_panel(f"Inbox: {project}", lines[:15] + (["... (truncated)"] if len(lines) > 15 else []), status="ok")
 
 
 @mcp.tool()
 def memory_write(project: str, filename: str, content: str) -> str:
+    """Write concept file directly and compute relations."""
     paths = _wiki_paths(project)
     if isinstance(paths, str):
-        return paths
+        return TUIRenderer.render_panel("Write Failure", [paths], status="error")
 
     concepts_dir = paths["concepts"]
     concepts_dir.mkdir(parents=True, exist_ok=True)
@@ -217,37 +225,38 @@ def memory_write(project: str, filename: str, content: str) -> str:
 
     s = engine.index_all()
 
-    lines = [f"[MEMORY WRITE: Saved to {filepath}]"]
-    if related_links:
-        lines.append(f"[AUTO-LINKED: {len(related_links)} related docs]")
-        for link in related_links:
-            lines.append(f"  {link}")
-    else:
-        lines.append("[AUTO-LINKED: 0 related docs]")
-    lines.append(f"[INDEX: {s['new']} new, {s['updated']} updated]")
-    return "\n".join(lines)
+    lines = [
+        f"Saved to: {filepath.name}",
+        f"Index status: {s['new']} new, {s['updated']} updated",
+        f"Auto-linked relations: {len(related_links)}"
+    ]
+    for r in related_links:
+        lines.append(f"  {r}")
+        
+    return TUIRenderer.render_panel("Direct Wiki Write", lines, status="write")
 
 
 @mcp.tool()
 def memory_organize(project: str) -> str:
+    """Extract, link, and structure concepts from the project's inbox."""
     paths = _wiki_paths(project)
     if isinstance(paths, str):
-        return paths
+        return TUIRenderer.render_panel("Organize Failure", [paths], status="error")
 
     inbox = paths["inbox"]
     concepts_dir = paths["concepts"]
     concepts_dir.mkdir(parents=True, exist_ok=True)
 
     if not inbox.exists():
-        return f"[MEMORY ORGANIZE: No inbox found ({paths['variant']})]"
+        return TUIRenderer.render_panel("Organize", ["No inbox found to organize."], status="info")
 
     source = inbox.read_text().strip()
     if not source or len(source) < 20:
-        return "[MEMORY ORGANIZE: Inbox is empty]"
+        return TUIRenderer.render_panel("Organize", ["Inbox is empty."], status="info")
 
     sections = re.split(r"\n##\s+", source)
     if len(sections) <= 1:
-        return "[MEMORY ORGANIZE: No concept sections found in inbox]"
+        return TUIRenderer.render_panel("Organize", ["No concept sections found in inbox."], status="info")
 
     sections.pop(0)
     processed = []
@@ -313,49 +322,168 @@ def memory_organize(project: str) -> str:
             if link_ref not in ef.read_text():
                 ef.write_text(ef.read_text().rstrip() + f"\n- {link_ref} — {title}\n")
 
-        processed.append(f"  {concept_file}")
+        processed.append(f"  {concept_file.name} -> {cat_dir.name}/")
 
     label = "Design Wiki" if paths["variant"] == "design_wiki" else "Wiki"
     inbox.write_text(f"# {label} Inbox\n")
     s = engine.index_all()
 
-    lines = [f"[MEMORY ORGANIZE: Filed {len(processed)} concepts into {project}]"]
-    for p in processed:
-        lines.append(p)
-    lines.append(f"[INDEX: {s['new']} new, {s['updated']} updated]")
-    lines.append("[Inbox cleared]")
-    return "\n".join(lines)
+    lines = [
+        f"Inbox cleared and filed.",
+        f"Filed concepts ({len(processed)}):",
+    ] + processed + [
+        f"Index updated: {s['new']} new, {s['updated']} updated"
+    ]
+    return TUIRenderer.render_panel("Graph Maintainer Complete", lines, status="organize")
 
 
 @mcp.tool()
 def memory_stats() -> str:
+    """Retrieve corpus statistics."""
     try:
         stats = engine.stats()
     except Exception as e:
-        return f"Error: {e}"
-    lines = ["[MEMORY STATS]"]
-    lines.append(f"Total docs: {stats['total_files']}")
-    lines.append(f"Total chunks: {stats['total_chunks']}")
-    lines.append("Projects:")
+        return TUIRenderer.render_panel("Stats Failure", [f"Error: {e}"], status="error")
+        
+    lines = [
+        f"Total Files Indexed:  {stats['total_files']}",
+        f"Total Vector Chunks:  {stats['total_chunks']}",
+        f"Vector Database Size: {stats['db_size_mb']:.2f} MB",
+        "",
+        "Project Breakdown:"
+    ]
     for proj, count in sorted(stats["projects"].items()):
-        lines.append(f"  - {proj}: {count}")
-    lines.append(f"DB size: {stats['db_size_mb']:.2f} MB")
-    return "\n".join(lines)
+        lines.append(f"  - {proj}: {count} files")
+        
+    return TUIRenderer.render_panel("Memory Database Status", lines, status="stats")
 
 
 @mcp.tool()
 def memory_index(force: bool = False) -> str:
+    """Force incremental re-indexing."""
     start = time.time()
     try:
         s = engine.index_all(force=force)
     except Exception as e:
-        return f"Error: {e}"
+        return TUIRenderer.render_panel("Indexing Failure", [f"Error: {e}"], status="error")
+        
     duration = time.time() - start
-    return (
-        f"[MEMORY INDEX: {s['scanned']} files scanned, "
-        f"{s['new']} new, {s['updated']} updated, "
-        f"{s['unchanged']} unchanged, {s['failed']} failed "
-        f"in {duration:.2f}s]"
+    lines = [
+        f"Files Scanned: {s['scanned']}",
+        f"New Indexed:   {s['new']}",
+        f"Updated:       {s['updated']}",
+        f"Unchanged:     {s['unchanged']}",
+        f"Failed:        {s['failed']}",
+        f"Duration:      {duration:.2f}s"
+    ]
+    return TUIRenderer.render_panel("Incremental Indexing", lines, status="index")
+
+
+@mcp.tool()
+def memory_init_project(project: str, variant: str = "wiki") -> str:
+    """Bootstrap standard Harness Engineering structures in a project directory."""
+    try:
+        res = engine.init_project(project, variant)
+    except Exception as e:
+        return TUIRenderer.render_panel("Bootstrap Failure", [f"Error: {e}"], status="error")
+        
+    lines = [
+        res["message"],
+        "",
+        "Created Directories:"
+    ]
+    for d in res["created_directories"]:
+        lines.append(f"  📁 {d}")
+        
+    lines.append("")
+    lines.append("Created Baseline Documents:")
+    for f in res["created_files"]:
+        lines.append(f"  📄 {f}")
+        
+    return TUIRenderer.render_panel("Harness Bootstrapping", lines, status="bootstrap")
+
+
+@mcp.tool()
+def memory_consolidate(project: str) -> str:
+    """Clean, merge, and de-duplicate redundant concept markdown files."""
+    try:
+        res = engine.consolidate_wiki(project)
+    except Exception as e:
+        return TUIRenderer.render_panel("Consolidation Failure", [f"Error: {e}"], status="error")
+        
+    if res.get("status") == "error":
+        return TUIRenderer.render_panel("Consolidation Error", [res["message"]], status="error")
+        
+    lines = [
+        res["message"],
+        "",
+        "Consolidation Log:"
+    ]
+    if res.get("merged"):
+        for m in res["merged"]:
+            lines.append(f"  🧹 {m}")
+    else:
+        lines.append("  No duplicate files discovered.")
+        
+    return TUIRenderer.render_panel("Corpus Consolidation", lines, status="organize")
+
+
+@mcp.tool()
+def memory_session_start(project: str) -> str:
+    """Automate Session Start (Option A): Auto-retrieves relevant past concepts based on active project state."""
+    project_dir = mem.PROJECTS_DIR / project
+    if not project_dir.exists():
+        return TUIRenderer.render_panel(
+            f"Session Start: {project}",
+            [f"Error: Project directory {project} does not exist."],
+            status="error"
+        )
+        
+    directives = project_dir / "directives"
+    progress = directives / "progress.md"
+    handoff = directives / "session-handoff.md"
+    
+    content = ""
+    read_sources = []
+    if progress.exists():
+        content += progress.read_text()
+        read_sources.append("progress.md")
+    if handoff.exists():
+        content += "\n" + handoff.read_text()
+        read_sources.append("session-handoff.md")
+        
+    if not content.strip():
+        return TUIRenderer.render_panel(
+            f"Session Start: {project}",
+            ["No recent progress or handoff files found.", "Skipping context pre-fetch."],
+            status="info"
+        )
+        
+    keywords = " ".join(re.findall(r"\w+", content.strip())[:15])
+    
+    try:
+        results = engine.search(keywords, k=4, project=project)
+    except Exception as e:
+        results = []
+        
+    lines = [
+        f"Read: {', '.join(read_sources)}",
+        f"Query context: \"{keywords[:50]}...\"",
+        "---",
+        "Pre-fetched memory concepts loaded:"
+    ]
+    
+    if results:
+        for res in results:
+            meta = res["metadata"]
+            lines.append(f"- [{meta['rel_path']}] (Relevance: {res['score']:.2f})")
+    else:
+        lines.append("No highly relevant past concepts found.")
+        
+    return TUIRenderer.render_panel(
+        f"Session Init: {project}",
+        lines,
+        status="bootstrap"
     )
 
 

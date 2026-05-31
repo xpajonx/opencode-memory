@@ -311,14 +311,61 @@ class MemoryEngine:
         self.save_registry(new_registry)
         return stats
 
-    def search(self, query: str, k: int = 3, project: str = None) -> List[Dict[str, Any]]:
-        """Semantic search across indexed wikis with wikilink expansion."""
+    def compute_bm25_scores(self, query: str, documents: List[str]) -> List[float]:
+        """Compute pure-Python BM25 scores for a list of candidate documents."""
+        import math
+        query_terms = [t.lower() for t in re.findall(r"\w+", query) if len(t) > 1]
+        if not query_terms or not documents:
+            return [0.0] * len(documents)
+        
+        doc_terms_list = []
+        for doc in documents:
+            doc_terms_list.append([t.lower() for t in re.findall(r"\w+", doc)])
+        
+        doc_count = len(documents)
+        df = {}
+        for terms in doc_terms_list:
+            unique_terms = set(terms)
+            for term in unique_terms:
+                df[term] = df.get(term, 0) + 1
+                
+        k1 = 1.5
+        b = 0.75
+        avg_doc_len = sum(len(terms) for terms in doc_terms_list) / max(doc_count, 1)
+        
+        scores = []
+        for terms in doc_terms_list:
+            score = 0.0
+            doc_len = len(terms)
+            term_counts = {}
+            for term in terms:
+                term_counts[term] = term_counts.get(term, 0) + 1
+                
+            for q_term in query_terms:
+                if q_term in term_counts:
+                    n = df.get(q_term, 0)
+                    idf = math.log((doc_count - n + 0.5) / (n + 0.5) + 1.0)
+                    tf = term_counts[q_term]
+                    tf_score = (tf * (k1 + 1)) / (tf + k1 * (1 - b + b * doc_len / max(avg_doc_len, 1)))
+                    score += idf * tf_score
+            scores.append(score)
+            
+        max_score = max(scores) if scores else 0
+        if max_score > 0:
+            scores = [s / max_score for s in scores]
+        return scores
+
+    def search(self, query: str, k: int = 3, project: str = None, hybrid: bool = True) -> List[Dict[str, Any]]:
+        """Semantic/Hybrid search across indexed wikis with wikilink expansion."""
         col = self.collection
         model = self.model
 
         if col.count() == 0:
             return []
 
+        # Query candidate pool (k*4 or at least 20 docs) to run BM25 reranking
+        candidate_count = min(col.count(), max(20, k * 4))
+        
         query_vector = [[float(val) for val in e] for e in model.embed([query])][0]
 
         where_filter = None
@@ -327,13 +374,17 @@ class MemoryEngine:
 
         results = col.query(
             query_embeddings=[query_vector],
-            n_results=k,
+            n_results=candidate_count,
             where=where_filter
         )
 
         formatted = []
         if not results or not results["ids"] or not results["ids"][0]:
             return []
+
+        # Compute BM25 scores for reranking
+        doc_texts = results["documents"][0]
+        bm25_scores = self.compute_bm25_scores(query, doc_texts) if hybrid else [0.0] * len(doc_texts)
 
         seen_ids = set()
         for i in range(len(results["ids"][0])):
@@ -342,13 +393,24 @@ class MemoryEngine:
                 continue
             seen_ids.add(doc_id)
             meta = results["metadatas"][0][i]
+            
+            # Hybrid scoring: 0.7 * dense cosine similarity + 0.3 * sparse BM25 score
+            dense_score = 1 - results["distances"][0][i]
+            sparse_score = bm25_scores[i]
+            final_score = (0.7 * dense_score + 0.3 * sparse_score) if hybrid else dense_score
+            
             formatted.append({
                 "id": doc_id,
                 "document": results["documents"][0][i],
                 "metadata": meta,
-                "score": 1 - results["distances"][0][i]
+                "score": final_score
             })
 
+        # Sort candidates based on hybrid score and select top k
+        formatted.sort(key=lambda x: x["score"], reverse=True)
+        formatted = formatted[:k]
+
+        # Expand sources using Obsidian wikilinks
         expanded_sources = set()
         for res in formatted:
             links = res["metadata"].get("linked_concepts", "")
@@ -484,4 +546,190 @@ class MemoryEngine:
             "total_chunks": total_chunks,
             "projects": project_counts,
             "db_size_mb": db_size_bytes / (1024 * 1024)
+        }
+
+    def consolidate_wiki(self, project: str) -> Dict[str, Any]:
+        """Deduplicate and consolidate redundant wiki markdown files under a project's directives/wiki_concepts or design_wiki_concepts."""
+        from collections import defaultdict
+        
+        project_dir = PROJECTS_DIR / project
+        if not project_dir.exists():
+            return {"status": "error", "message": f"Project directory {project_dir} does not exist."}
+
+        directives_dir = project_dir / "directives"
+        concepts_dir = directives_dir / "wiki_concepts"
+        if not concepts_dir.exists():
+            concepts_dir = directives_dir / "design_wiki_concepts"
+            
+        if not concepts_dir.exists():
+            return {"status": "error", "message": "No wiki_concepts/ or design_wiki_concepts/ directory found."}
+
+        md_files = list(concepts_dir.glob("**/*.md"))
+        if len(md_files) < 2:
+            return {"status": "success", "message": "Fewer than 2 concept files. No consolidation needed.", "merged": []}
+
+        merged_count = 0
+        merged_details = []
+        
+        file_contents = {}
+        for f in md_files:
+            try:
+                with open(f, "r", encoding="utf-8") as file:
+                    file_contents[f] = file.read()
+            except Exception:
+                pass
+                
+        already_merged = set()
+        for i in range(len(md_files)):
+            f1 = md_files[i]
+            if f1 in already_merged or f1 not in file_contents:
+                continue
+                
+            for j in range(i + 1, len(md_files)):
+                f2 = md_files[j]
+                if f2 in already_merged or f2 not in file_contents:
+                    continue
+                    
+                stem1 = f1.stem.lower().replace("_", " ").replace("-", " ")
+                stem2 = f2.stem.lower().replace("_", " ").replace("-", " ")
+                
+                words1 = set(re.findall(r"\w+", stem1))
+                words2 = set(re.findall(r"\w+", stem2))
+                common_words = words1.intersection(words2)
+                
+                is_duplicate = False
+                if len(common_words) >= min(len(words1), len(words2)) and len(common_words) > 0:
+                    is_duplicate = True
+                
+                if is_duplicate:
+                    # Target the file with the shorter filename as the master concept
+                    if len(f1.name) > len(f2.name):
+                        f1, f2 = f2, f1
+                        
+                    content1 = file_contents[f1].strip()
+                    content2 = file_contents[f2].strip()
+                    
+                    merged_content = f"{content1}\n\n## Consolidated Concept: {f2.stem.replace('_', ' ').title()}\n{content2}"
+                    
+                    try:
+                        with open(f1, "w", encoding="utf-8") as file:
+                            file.write(merged_content)
+                            
+                        f2.unlink()
+                        already_merged.add(f2)
+                        
+                        merged_count += 1
+                        merged_details.append(f"Merged duplicate {f2.name} into {f1.name}")
+                        file_contents[f1] = merged_content
+                    except Exception as e:
+                        print(f"Error merging {f2} into {f1}: {e}", file=sys.stderr)
+                        
+        if merged_count > 0:
+            self.index_all(force=True)
+            
+        return {
+            "status": "success",
+            "message": f"Consolidated {merged_count} duplicate wiki documents.",
+            "merged": merged_details
+        }
+
+    def init_project(self, project_name: str, variant: str = "wiki") -> Dict[str, Any]:
+        """Bootstrap the Harness Engineering Framework structure in a new or existing project folder."""
+        project_dir = PROJECTS_DIR / project_name
+        
+        # 1. Create Directories
+        dirs_to_create = [
+            project_dir / "directives",
+            project_dir / "directives" / ("wiki_concepts" if variant == "wiki" else "design_wiki_concepts"),
+            project_dir / "execution" / "core",
+            project_dir / "execution" / "utils",
+            project_dir / "execution" / "scratch",
+            project_dir / "state",
+            project_dir / "project",
+        ]
+        
+        created_dirs = []
+        for d in dirs_to_create:
+            if not d.exists():
+                d.mkdir(parents=True, exist_ok=True)
+                created_dirs.append(str(d.relative_to(PROJECTS_DIR) if d != project_dir else d.name))
+
+        # 2. Write standard documents
+        files_written = []
+        
+        agents_md = project_dir / "AGENTS.md"
+        if not agents_md.exists():
+            agents_md.write_text(f"# Harness Engineering Framework — {project_name}\n\nMUST read at EVERY session start AND end.\n\n## Project Overview\nThis repository contains the {project_name} workspace structured under a deterministic 3-layer architecture.\n\n## Lifecycle Status\n| Phase | Status | Description |\n|---|---|---|\n| PHASE_ONE | `[ ]` Pending | Initialization and Setup |\n\n## Lifecycle Protocol\n- **Start:** Read `directives/progress.md` and `directives/session-handoff.md`\n- **End:** Save learnings to inbox, run wiki maintainer, and update `directives/progress.md`\n", encoding="utf-8")
+            files_written.append("AGENTS.md")
+
+        claude_md = project_dir / "CLAUDE.md"
+        if not claude_md.exists():
+            claude_md.write_text("# CLAUDE.md\nRefer to [AGENTS.md](AGENTS.md) for workspace lifecycle details.\n", encoding="utf-8")
+            files_written.append("CLAUDE.md")
+
+        # Create wiki inbox
+        inbox_name = "wiki_inbox.md" if variant == "wiki" else "design_wiki.md"
+        inbox_file = project_dir / "directives" / inbox_name
+        if not inbox_file.exists():
+            label = "Wiki Inbox" if variant == "wiki" else "Design Wiki Inbox"
+            inbox_file.write_text(f"# {label}\n\nAppend raw lessons, API observations, and style guidelines here.\n", encoding="utf-8")
+            files_written.append(f"directives/{inbox_name}")
+
+        # Create progress.md
+        progress_file = project_dir / "directives" / "progress.md"
+        if not progress_file.exists():
+            progress_file.write_text(f"# Project Progress Log — {project_name}\n\n- **2026-06-01:** System bootstrapped using Local-Memory-RAG MCP bootstrapper.\n", encoding="utf-8")
+            files_written.append("directives/progress.md")
+
+        # Create session-handoff.md
+        handoff_file = project_dir / "directives" / "session-handoff.md"
+        if not handoff_file.exists():
+            handoff_file.write_text(f"# Session Handoff\n\n## Next Action\nComplete phase one requirements.\n\n## CLI Startup Commands\n`make check`\n", encoding="utf-8")
+            files_written.append("directives/session-handoff.md")
+
+        # Create state files
+        state_file = project_dir / "state" / "workflow_state.json"
+        if not state_file.exists():
+            import json
+            state_data = {
+                "current_phase": "PHASE_ONE",
+                "completed_steps": [],
+                "history": []
+            }
+            with open(state_file, "w", encoding="utf-8") as f:
+                json.dump(state_data, f, indent=2)
+            files_written.append("state/workflow_state.json")
+
+        feature_file = project_dir / "state" / "feature_list.json"
+        if not feature_file.exists():
+            import json
+            feature_data = {
+                "phases": [
+                    {"id": "PHASE_ONE", "name": "System Setup", "completed": False}
+                ]
+            }
+            with open(feature_file, "w", encoding="utf-8") as f:
+                json.dump(feature_data, f, indent=2)
+            files_written.append("state/feature_list.json")
+
+        # Create bootstrap scripts
+        init_sh = project_dir / "init.sh"
+        if not init_sh.exists():
+            init_sh.write_text("#!/bin/bash\n# Bootstrap virtual environment and workspace\necho \"Bootstrapping Harness environment...\"\npython3 -m venv .venv\nsource .venv/bin/activate\nif [ -f requirements.txt ]; then\n  pip install -r requirements.txt\nfi\necho \"Workspace bootstrap complete.\"\n", encoding="utf-8")
+            try:
+                os.chmod(init_sh, 0o755)
+            except Exception:
+                pass
+            files_written.append("init.sh")
+
+        gitignore = project_dir / ".gitignore"
+        if not gitignore.exists():
+            gitignore.write_text(".venv/\n.tmp/\n.env\n__pycache__/\n", encoding="utf-8")
+            files_written.append(".gitignore")
+
+        return {
+            "status": "success",
+            "message": f"Successfully initialized Harness framework in {project_name}.",
+            "created_directories": created_dirs,
+            "created_files": files_written
         }

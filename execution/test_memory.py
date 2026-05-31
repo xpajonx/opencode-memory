@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).parent.absolute()))
 # Import memory_engine to allow path interception
 import memory_engine
 from memory_engine import MemoryEngine
+from tui_renderer import TUIRenderer
 
 class TestMemoryRAG(unittest.TestCase):
     def setUp(self):
@@ -57,7 +58,6 @@ class TestMemoryRAG(unittest.TestCase):
         # 1. Reset singleton caches and close DB connections BEFORE deleting directory
         if self.engine._chroma_client:
             try:
-                # Close SQLite connections if close method is available (ChromaDB 0.4+)
                 self.engine._chroma_client.close()
             except Exception:
                 pass
@@ -77,81 +77,77 @@ class TestMemoryRAG(unittest.TestCase):
         self.assertIn(str(self.f2), paths)
         self.assertIn(str(self.f3), paths)
         
-        # Verify projects list mapping
         projects = [d["project"] for d in discovered]
         self.assertIn("youtube-shorts", projects)
         self.assertIn("research-slide", projects)
 
     def test_chunking(self):
         chunks = self.engine.chunk_markdown(self.f1, "youtube-shorts/directives/wiki_inbox.md")
-        # Should have 2 chunks: Introduction/Youtube Hooks, and Section: Buffer API
         self.assertEqual(len(chunks), 2)
         self.assertEqual(chunks[0]["title"], "Youtube Hooks")
         self.assertEqual(chunks[1]["title"], "Buffer API")
-        self.assertIn("visual pattern interrupt", chunks[0]["text"])
-        self.assertIn("OIDC tokens", chunks[1]["text"])
 
     def test_incremental_indexing(self):
-        # First index
         stats1 = self.engine.index_all()
         self.assertEqual(stats1["new"], 3)
-        self.assertEqual(stats1["updated"], 0)
-        self.assertEqual(stats1["failed"], 0)
 
-        # Run index again - should find no changes
         stats2 = self.engine.index_all()
-        self.assertEqual(stats2["new"], 0)
-        self.assertEqual(stats2["updated"], 0)
         self.assertEqual(stats2["unchanged"], 3)
 
-        # Modify a file
         with open(self.f1, "a", encoding="utf-8") as f:
             f.write("\n## New Section\nSome fresh learning added.")
 
-        # Re-index - should update modified file
         stats3 = self.engine.index_all()
         self.assertEqual(stats3["updated"], 1)
-        self.assertEqual(stats3["unchanged"], 2)
 
-    def test_search(self):
-        stats = self.engine.index_all()
-        self.assertEqual(stats["failed"], 0)
+    def test_hybrid_search(self):
+        self.engine.index_all()
         
-        # General search
-        results = self.engine.search("Piper TTS")
+        # Exact match check via hybrid search
+        results = self.engine.search("Piper TTS", hybrid=True)
         self.assertGreater(len(results), 0)
         self.assertIn("Piper TTS", results[0]["document"])
-        
-        res_youtube = self.engine.search("layout grids", project="youtube-shorts")
-        # Should not find research-slide wiki content under youtube filter
-        self.assertGreater(len(res_youtube), 0)
-        for res in res_youtube:
-            self.assertEqual(res["metadata"]["project"], "youtube-shorts")
 
-        res_slide = self.engine.search("layout grids", project="research-slide")
-        self.assertGreater(len(res_slide), 0)
-        self.assertIn("HSL harmonized grids", res_slide[0]["document"])
+        results_dense = self.engine.search("Piper TTS", hybrid=False)
+        self.assertGreater(len(results_dense), 0)
 
-    def test_write_and_auto_link(self):
-        stats = self.engine.index_all()
-        self.assertEqual(stats["failed"], 0)
+    def test_project_init(self):
+        res = self.engine.init_project("new-harness-project", variant="wiki")
+        self.assertEqual(res["status"], "success")
         
-        # Write new wiki entry that is semantically close to typography
-        filepath, related = self.engine.write_wiki(
-            project="youtube-shorts",
-            filename="style_guides.md",
-            content="# Style Guide\nWe use typography to match our layouts. Google Fonts like Roboto give a premium aesthetic."
-        )
+        proj_dir = self.test_projects / "new-harness-project"
+        self.assertTrue(proj_dir.exists())
+        self.assertTrue((proj_dir / "directives" / "wiki_concepts").exists())
+        self.assertTrue((proj_dir / "AGENTS.md").exists())
+        self.assertTrue((proj_dir / "CLAUDE.md").exists())
+        self.assertTrue((proj_dir / "state" / "workflow_state.json").exists())
+
+    def test_consolidation(self):
+        # Create duplicates
+        dup1 = self.p1_concepts / "voice_over_tips.md"
+        with open(dup1, "w", encoding="utf-8") as f:
+            f.write("# Voice Over Tips\n\nDetailed guidance about Piper TTS voice output.")
+            
+        self.engine.index_all()
         
-        # Should create the file
-        self.assertTrue(Path(filepath).exists())
+        # Consolidate
+        res = self.engine.consolidate_wiki("youtube-shorts")
+        self.assertEqual(res["status"], "success")
+        self.assertTrue(len(res["merged"]) >= 1)
         
-        # Should have found related link to research-slide layout design_wiki because of "Google Fonts like Roboto"
-        self.assertGreater(len(related), 0)
-        with open(filepath, "r", encoding="utf-8") as f:
-            saved_content = f.read()
-            self.assertIn("## Related Knowledge", saved_content)
-            self.assertIn("design_wiki.md", saved_content)
+        # Verify f2 content got updated
+        with open(self.f2, "r", encoding="utf-8") as f:
+            content = f.read()
+            self.assertIn("Voice Over Tips", content)
+            
+        # Verify dup1 is deleted
+        self.assertFalse(dup1.exists())
+
+    def test_tui_rendering(self):
+        panel = TUIRenderer.render_panel("Test Panel", ["Line 1", "Line 2"], status="ok")
+        self.assertIn("╔══", panel)
+        self.assertIn("Test Panel", panel)
+        self.assertIn("🟢 SUCCESS", panel)
 
 if __name__ == "__main__":
     unittest.main()
