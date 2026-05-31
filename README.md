@@ -1,8 +1,8 @@
-# Local-Memory-RAG
+# opencode-memory (Local-Memory-RAG)
 
-Distributed local-first RAG memory layer for **opencode**.
+Distributed local-first RAG memory layer and **Harness Engineering Framework** bootstrapper for **opencode** agents.
 
-Keeps a persistent vector index of your per-project wiki markdown files. Exposed as an MCP server so memory tools (`memory_search`, `memory_write`, `memory_stats`, `memory_index`) are always available in every opencode session — no subagent invocation needed.
+Keeps a persistent hybrid vector and keyword index of your per-project wiki markdown files. Exposed as an MCP server so memory tools are globally available in every opencode session — with standard dynamic pre-injection and a gorgeous real-time visual console TUI inside your chat window.
 
 ---
 
@@ -16,11 +16,13 @@ graph TB
         AL["AI Learning Hub/courses/**/*.md"]
     end
 
-    subgraph "Memory MCP Server (~/.config/opencode/memory/)"
+    subgraph "opencode-memory Engine (~/.config/opencode/memory/)"
         engine["memory_mcp_server.py<br/>(FastMCP over stdio)"]
-        core["memory_engine.py<br/>(index + search)"]
+        core["memory_engine.py<br/>(dense vector + sparse BM25)"]
+        tui["tui_renderer.py<br/>(Visual Console TUI)"]
         DB[".local_vector_db/ ChromaDB"]
         engine --> core
+        engine --> tui
         core --> DB
     end
 
@@ -28,10 +30,10 @@ graph TB
         OC["opencode Agent"]
     end
 
+    OC -- "tool: memory_session_start()" --> engine
     OC -- "tool: memory_search()" --> engine
-    OC -- "tool: memory_write()" --> engine
-    OC -- "tool: memory_stats()" --> engine
-    OC -- "tool: memory_index()" --> engine
+    OC -- "tool: memory_init_project()" --> engine
+    OC -- "tool: memory_consolidate()" --> engine
 
     core -.->|"indexes wiki/*.md"| YT
     core -.->|"indexes wiki/*.md"| RS
@@ -39,12 +41,39 @@ graph TB
 ```
 
 ### Key Pillars
-1. **Wiki stays per-project** — No migration needed. Files live where they are. The engine crawls and indexes in-place.
-2. **MCP server, not subagent** — Exposed as an opencode MCP server. Tools are always available, no `@memory` needed.
-3. **Warm model** — Embedding model (`BAAI/bge-small-en-v1.5`) loads once on MCP startup and stays hot for the session.
-4. **Local & Free** — ChromaDB + fastembed via ONNX Runtime on CPU. Zero API cost, no PyTorch.
-5. **Markdown as Source of Truth** — Files stay Git-friendly. The vector DB is a disposable search index.
-6. **Smart Auto-Linking** — Writing a new entry auto-discovers semantic neighbors and appends a `## Related Knowledge` section.
+1. **Dynamic Pre-Injection (Option A)** — On session startup, the agent reads `progress.md` and `session-handoff.md`, performs a background semantic search, and dynamically preloads key wiki concepts into its active brain state.
+2. **Double-Border TUI Console Visualizer** — Renders stunning double-lined Unicode status dashboards (`╔═══╗`) in real-time, detailing search statistics, project initializations, and organization details inside the agent's chat stdout.
+3. **Sparse + Dense Hybrid Search** — Integrates fast dense embeddings (`BAAI/bge-small-en-v1.5` via ONNX) with pure-Python sparse keyword scoring (BM25) to guarantee 100% exact term accuracy (APIs, function names, configurations).
+4. **Harness Auto-Bootstrapper** — Single-command bootstrap creates standard Harness Engineering 3-layer layouts (`directives/`, `execution/`, `state/`, `project/`) and standard lifecycle files (`AGENTS.md`, `CLAUDE.md`) in blank repositories.
+5. **Smart Concept Consolidation** — Multi-file deduplication maintainer that scans wiki folders, identifies overlapping files, merges paragraphs cleanly, and removes redundant copies automatically.
+6. **Local & CPU-First** — Powered by ChromaDB + fastembed over ONNX Runtime on CPU. Zero API costs, zero external server dependencies, and immediate warm-model performance on standard hardware.
+
+---
+
+## UI Console TUI Dashboard Example
+
+All tool results are formatted with professional terminal styling:
+
+```text
+╔══════════════════════════════════════════════════════════════════════╗
+║                    Harness Bootstrapping | 🚀 SUCCESS                ║
+╠══════════════════════════════════════════════════════════════════════╣
+║ Successfully initialized Harness framework in opencode-memory.      ║
+║                                                                      ║
+║ Created Directories:                                                 ║
+║   📁 directives                                                      ║
+║   📁 directives/wiki_concepts                                        ║
+║   📁 execution/core                                                  ║
+║   📁 state                                                           ║
+║                                                                      ║
+║ Created Baseline Documents:                                          ║
+║   📄 AGENTS.md                                                       ║
+║   📄 CLAUDE.md                                                       ║
+║   📄 directives/wiki_inbox.md                                        ║
+║   📄 directives/progress.md                                          ║
+║   📄 directives/session-handoff.md                                   ║
+╚══════════════════════════════════════════════════════════════════════╝
+```
 
 ---
 
@@ -52,23 +81,23 @@ graph TB
 
 ### 1. Clone the repo
 ```bash
-git clone https://github.com/xpajonx/local-memory-rag.git ~/.config/opencode/memory
+git clone https://github.com/xpajonx/opencode-memory.git ~/.config/opencode/memory
 cd ~/.config/opencode/memory
 ```
 
 ### 2. Create virtual environment & install dependencies
 ```bash
 uv venv .venv
+source .venv/bin/activate
 uv pip install -r requirements.txt
 uv pip install fastmcp
 ```
 
-### 3. Index your wikis
+### 3. Index your projects
 The engine scans `~/projects/*/directives/*.md` and any `.md` with "wiki" in its path.
 ```bash
 uv run python execution/memory_cli.py index
 ```
-Expect ~3s on first run (model download + ONNX compilation). Subsequent runs are incremental via SHA256 hashing.
 
 ### 4. Register the MCP server in opencode
 
@@ -76,83 +105,56 @@ Add this to `~/.config/opencode/opencode.jsonc` under `"mcp"`:
 
 ```jsonc
 "mcp": {
-  // ... your other MCP servers ...
   "memory": {
     "type": "local",
     "command": ["uv", "run", "--directory", "/home/$USER/.config/opencode/memory", "python", "-m", "execution.memory_mcp_server"],
     "enabled": true,
-    "timeout": 20000
+    "timeout": 60000
   }
 }
 ```
 
 ### 5. Restart opencode
 
-The `memory_search`, `memory_write`, `memory_stats`, and `memory_index` tools now appear automatically.
+The memory tools now appear automatically in your tool list.
 
 ---
 
-## Available Tools
+## Expose Tools Summary
 
-| Tool | Description |
-|------|-------------|
-| `memory_search(query, k=3, project="")` | Semantic search across all indexed wikis. Optional `project` filter. |
-| `memory_write(project, filename, content)` | Write a new wiki entry. Auto-links related docs. |
-| `memory_stats()` | Show corpus stats (total docs, chunks, projects, DB size). |
-| `memory_index(force=False)` | Incremental re-index. Use `force=True` for full rebuild. |
-
----
-
-## Directory Structure
-
-```
-~/.config/opencode/memory/
-├── execution/
-│   ├── memory_engine.py         # Core engine: scan, chunk, embed, search, write
-│   ├── memory_cli.py            # CLI wrapper (index, search, write, stats)
-│   ├── memory_mcp_server.py     # FastMCP server (exposes tools for opencode)
-│   └── test_memory.py           # Test suite (isolated temp paths)
-├── .local_vector_db/            # ChromaDB files (gitignored)
-├── requirements.txt             # Python deps (chromadb, fastembed, etc.)
-├── .venv/                       # Virtual environment (gitignored)
-├── wiki_registry.json           # SHA256 hash registry (gitignored)
-├── README.md                    # This file
-└── .gitignore
-```
+| Tool Name | Parameters | Purpose / Behavior |
+|:---|:---|:---|
+| `memory_session_start` | `project` | Reads local logs, auto-retrieves past context, preloads memories. |
+| `memory_search` | `query`, `k`, `project` | BM25 sparse + dense semantic hybrid search across concept files. |
+| `memory_init_project` | `project`, `variant` | Bootstraps the full Harness Framework 3-layer architecture tree. |
+| `memory_consolidate` | `project` | Multi-file semantic deduplication and link graph cleaner. |
+| `memory_write` | `project`, `filename`, `content` | Writes a new wiki concept entry and auto-links related files. |
+| `memory_organize` | `project` | Programmatic equivalent of the Harness Graph Maintainer skill. |
+| `memory_stats` | *(none)* | Displays file counts, vector chunks, and database disk sizes. |
+| `memory_index` | `force` | Triggers a delta or full indexing crawl across all projects. |
 
 ---
 
-## CLI Usage (manual)
+## CLI Usage (Manual Operations)
 
-Still useful for one-off operations without opencode:
+Still useful for quick configurations or local terminal executions:
 
 ```bash
-# Index
-uv run python execution/memory_cli.py index
+# Bootstrap Harness framework in a new workspace
+uv run python execution/memory_cli.py init new-project-name
+
+# Run auto-prefetch at the start of a terminal session
+uv run python execution/memory_cli.py session-start project-name
+
+# Perform Hybrid search (dense embeddings + sparse BM25)
+uv run python execution/memory_cli.py search "buffer API configurations"
+
+# Consolidate overlapping concepts / deduplicate notes
+uv run python execution/memory_cli.py consolidate project-name
+
+# Run incremental indexing crawl
 uv run python execution/memory_cli.py index --force
-
-# Search
-uv run python execution/memory_cli.py search "buffer API quirks"
-
-# Search filtered by project
-uv run python execution/memory_cli.py search "typography guides" --project research-slide
-
-# Write
-uv run python execution/memory_cli.py write youtube-shorts hook_guidelines "# Hook Styles..."
-
-# Stats
-uv run python execution/memory_cli.py stats
 ```
-
----
-
-## Wiki Discovery Rules
-
-The engine discovers markdown files under `~/projects/` that match either:
-- Inside a `directives/` folder (any depth)
-- Have "wiki" in the path or filename
-
-Commonly excluded: `.git`, `node_modules`, `.venv`, `__pycache__`, `.local_vector_db`, `dist`, `build`.
 
 ---
 
