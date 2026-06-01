@@ -139,62 +139,175 @@ def format_consolidate(project: str):
 
 def format_session_start(project: str):
     engine = MemoryEngine()
-    project_dir = mem.PROJECTS_DIR / project
-    if not project_dir.exists():
-        print(TUIRenderer.render_panel(
-            f"Session Start: {project}",
-            [f"Error: Project directory {project} does not exist."],
-            status="error"
-        ))
+    try:
+        res = engine.restore_session_state(project)
+    except Exception as e:
+        print(TUIRenderer.render_panel("Restoration Failure", [f"Error: {e}"], status="error"))
         sys.exit(1)
         
-    directives = project_dir / "directives"
-    progress = directives / "progress.md"
-    handoff = directives / "session-handoff.md"
-    
-    content = ""
-    read_sources = []
-    if progress.exists():
-        content += progress.read_text()
-        read_sources.append("progress.md")
-    if handoff.exists():
-        content += "\n" + handoff.read_text()
-        read_sources.append("session-handoff.md")
-        
-    if not content.strip():
-        print(TUIRenderer.render_panel(
-            f"Session Start: {project}",
-            ["No recent progress or handoff files found.", "Skipping context pre-fetch."],
-            status="info"
-        ))
-        return
-        
-    keywords = " ".join(re.findall(r"\w+", content.strip())[:15])
-    
-    try:
-        results = engine.search(keywords, k=4, project=project)
-    except Exception as e:
-        results = []
+    if res.get("status") == "error":
+        print(TUIRenderer.render_panel("Restoration Error", [res["message"]], status="error"))
+        sys.exit(1)
         
     lines = [
-        f"Read: {', '.join(read_sources)}",
-        f"Query context: \"{keywords[:50]}...\"",
+        f"Project context parsed successfully.",
+        f"Query context: \"{res['query_context']}...\"",
         "---",
-        "Pre-fetched memory concepts loaded:"
+        "Active Goals:"
     ]
     
-    if results:
-        for res in results:
-            meta = res["metadata"]
-            lines.append(f"- [{meta['rel_path']}] (Relevance: {res['score']:.2f})")
+    if res["active_goals"]:
+        for g in res["active_goals"]:
+            lines.append(f"  🎯 {g}")
     else:
-        lines.append("No highly relevant past concepts found.")
+        lines.append("  No active goals parsed.")
         
-    print(TUIRenderer.render_panel(
-        f"Session Init: {project}",
-        lines,
-        status="bootstrap"
-    ))
+    lines.append("")
+    lines.append("Blockers / Open Issues:")
+    if res["blockers"]:
+        for b in res["blockers"]:
+            lines.append(f"  ⚠️ {b}")
+    else:
+        lines.append("  No blockers discovered.")
+        
+    lines.append("")
+    lines.append("Recent Discoveries / Decisions:")
+    if res["recent_discoveries"]:
+        for d in res["recent_discoveries"]:
+            lines.append(f"  💡 {d}")
+    else:
+        lines.append("  No recent discoveries recorded.")
+        
+    lines.append("")
+    lines.append("Pre-fetched Relevant Memory Concepts:")
+    if res["recommended_files"]:
+        for f in res["recommended_files"]:
+            lines.append(f"  📄 {f}")
+    else:
+        lines.append("  No high-signal historical concepts matched.")
+        
+    print(TUIRenderer.render_panel(f"Session Start: {project}", lines, status="restore"))
+
+def format_explain(query: str, project: str = None, k: int = 3):
+    engine = MemoryEngine()
+    try:
+        results = engine.explain_search(query, k=k, project=project)
+    except Exception as e:
+        print(TUIRenderer.render_panel("Explain Failure", [f"Error: {e}"], status="error"))
+        sys.exit(1)
+        
+    if not results:
+        print(TUIRenderer.render_panel("Explain: 0 results", [f"No matching documents for: '{query}'"], status="explain"))
+        return
+        
+    lines = [f"Query: \"{query}\"", "Mathematical Score Breakdown Table:", ""]
+    for idx, res in enumerate(results):
+        lines.append(f"{idx+1}. File: {res['rel_path']}")
+        lines.append(f"   Final Score: {res['final']:.4f}")
+        lines.append(f"   ┌────────────┬────────┬──────────┐")
+        lines.append(f"   │ Metric     │ Value  │ Weight   │")
+        lines.append(f"   ├────────────┼────────┼──────────┤")
+        lines.append(f"   │ Dense      │ {res['dense']:.4f} │ x0.45    │")
+        lines.append(f"   │ BM25       │ {res['bm25']:.4f} │ x0.30    │")
+        lines.append(f"   │ Recency    │ {res['recency']:.4f} │ x0.15    │")
+        lines.append(f"   │ Importance │ {res['importance']:.4f} │ x0.10    │")
+        lines.append(f"   └────────────┴────────┴──────────┘")
+        lines.append("")
+        
+    print(TUIRenderer.render_panel("Observability: Explain Search", lines, status="explain"))
+
+def format_session_commit(project: str, chat: str = ""):
+    engine = MemoryEngine()
+    try:
+        res = engine.session_commit(project, chat)
+    except Exception as e:
+        print(TUIRenderer.render_panel("Session Commit Failure", [f"Error: {e}"], status="error"))
+        sys.exit(1)
+        
+    lines = [
+        f"Master session commit succeeded.",
+        f"Report path: {Path(res['report_path']).name}",
+        "",
+        "Extracted Knowledge:",
+        f"  New Concepts:      {', '.join(res['new_concepts']) if res['new_concepts'] else 'None'}",
+        f"  Updated Concepts:  {', '.join(res['updated_concepts']) if res['updated_concepts'] else 'None'}",
+        f"  Decisions Made:    {len(res['decisions'])} items",
+        f"  Discoveries Made:  {len(res['discoveries'])} items",
+        f"  Open Questions:    {len(res['open_questions'])} items",
+        "",
+        "Graph & Index Evolution:",
+        f"  Materialized:      {len(res['materialized_log'])} concepts",
+        f"  Bidirectional links: {res['links_updated']} links updated",
+        f"  Vector Index stats: {res['index_stats']['new']} new, {res['index_stats']['updated']} updated chunks"
+    ]
+    print(TUIRenderer.render_panel("Session Commit Complete", lines, status="ok"))
+
+def format_reflect(project: str, chat: str = ""):
+    engine = MemoryEngine()
+    try:
+        res = engine.reflect_session(project, chat)
+    except Exception as e:
+        print(TUIRenderer.render_panel("Reflection Failure", [f"Error: {e}"], status="error"))
+        sys.exit(1)
+        
+    lines = [
+        f"Session reflection generated report: {Path(res['report_path']).name}",
+        "",
+        "New Concepts discovered:",
+    ]
+    for c in (res["new_concepts"] if res["new_concepts"] else ["None"]):
+        lines.append(f"  - {c}")
+    lines.append("Updated Concepts discovered:")
+    for c in (res["updated_concepts"] if res["updated_concepts"] else ["None"]):
+        lines.append(f"  - {c}")
+    lines.append(f"Decisions:   {len(res['decisions'])} items")
+    lines.append(f"Discoveries: {len(res['discoveries'])} items")
+    lines.append(f"Questions:   {len(res['open_questions'])} items")
+    
+    print(TUIRenderer.render_panel("Session Reflection", lines, status="ok"))
+
+def format_materialize(project: str):
+    engine = MemoryEngine()
+    try:
+        res = engine.materialize_concepts(project)
+    except Exception as e:
+        print(TUIRenderer.render_panel("Materialization Failure", [f"Error: {e}"], status="error"))
+        sys.exit(1)
+        
+    if res.get("status") == "error":
+        print(TUIRenderer.render_panel("Materialization Error", [res["message"]], status="error"))
+        sys.exit(1)
+        
+    lines = [
+        res.get("message", "Concept materialization pipeline completed."),
+        "",
+        "Materialization Log:"
+    ]
+    if res.get("materialized"):
+        for m in res["materialized"]:
+            lines.append(f"  {m}")
+    else:
+        lines.append("  No new or modified concepts found in reports to materialize.")
+        
+    print(TUIRenderer.render_panel("Concept Materialization", lines, status="ok"))
+
+def format_update_graph(project: str):
+    engine = MemoryEngine()
+    try:
+        res = engine.update_concept_graph(project)
+    except Exception as e:
+        print(TUIRenderer.render_panel("Graph Update Failure", [f"Error: {e}"], status="error"))
+        sys.exit(1)
+        
+    if res.get("status") == "error":
+        print(TUIRenderer.render_panel("Graph Update Error", [res["message"]], status="error"))
+        sys.exit(1)
+        
+    lines = [
+        res.get("message", "Graph structure updated."),
+        f"Total links added or normalized: {res.get('links_added_or_normalized', 0)}"
+    ]
+    print(TUIRenderer.render_panel("Bidirectional Concept Graph Builder", lines, status="organize"))
 
 def main():
     parser = argparse.ArgumentParser(description="Local Memory RAG CLI")
@@ -233,6 +346,30 @@ def main():
     start_parser = subparsers.add_parser("session-start", help="Auto-retrieve memory based on session startup files")
     start_parser.add_argument("project", type=str, help="Project to inspect")
 
+    # Explain subparser
+    explain_parser = subparsers.add_parser("explain", help="Explain search query mathematical score breakdown")
+    explain_parser.add_argument("query", type=str, help="Search query")
+    explain_parser.add_argument("--project", type=str, default=None, help="Filter results by project name")
+    explain_parser.add_argument("--k", type=int, default=3, help="Number of results to return")
+
+    # Session commit subparser
+    commit_parser = subparsers.add_parser("session-commit", help="Master session end: reflect, materialize, link, and index")
+    commit_parser.add_argument("project", type=str, help="Target project name")
+    commit_parser.add_argument("--chat", type=str, default="", help="Optional raw conversation or pre-structured learnings to process")
+
+    # Reflect subparser
+    reflect_parser = subparsers.add_parser("reflect", help="Generate structured reflection report from session log")
+    reflect_parser.add_argument("project", type=str, help="Target project name")
+    reflect_parser.add_argument("--chat", type=str, default="", help="Session log or pre-structured learnings")
+
+    # Materialize subparser
+    materialize_parser = subparsers.add_parser("materialize", help="Materialize newest session learnings into kebab-case concepts")
+    materialize_parser.add_argument("project", type=str, help="Target project name")
+
+    # Update graph subparser
+    graph_parser = subparsers.add_parser("update-graph", help="Update reciprocal bidirectional concept graph links")
+    graph_parser.add_argument("project", type=str, help="Target project name")
+
     args = parser.parse_args()
 
     if args.command == "search":
@@ -249,6 +386,16 @@ def main():
         format_consolidate(args.project)
     elif args.command == "session-start":
         format_session_start(args.project)
+    elif args.command == "explain":
+        format_explain(args.query, project=args.project, k=args.k)
+    elif args.command == "session-commit":
+        format_session_commit(args.project, chat=args.chat)
+    elif args.command == "reflect":
+        format_reflect(args.project, chat=args.chat)
+    elif args.command == "materialize":
+        format_materialize(args.project)
+    elif args.command == "update-graph":
+        format_update_graph(args.project)
 
 if __name__ == "__main__":
     main()

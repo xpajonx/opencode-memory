@@ -437,54 +437,180 @@ def memory_session_start(project: str) -> str:
             f"Session Start: {project}",
             [f"Error: Project directory {project} does not exist."],
             status="error"
-        )
-        
-    directives = project_dir / "directives"
-    progress = directives / "progress.md"
-    handoff = directives / "session-handoff.md"
-    
-    content = ""
-    read_sources = []
-    if progress.exists():
-        content += progress.read_text()
-        read_sources.append("progress.md")
-    if handoff.exists():
-        content += "\n" + handoff.read_text()
-        read_sources.append("session-handoff.md")
-        
-    if not content.strip():
-        return TUIRenderer.render_panel(
-            f"Session Start: {project}",
-            ["No recent progress or handoff files found.", "Skipping context pre-fetch."],
-            status="info"
-        )
-        
-    keywords = " ".join(re.findall(r"\w+", content.strip())[:15])
-    
+@mcp.tool()
+def memory_session_start(project: str) -> str:
+    """Automate Session Start (Phase 1): Restores previous working state using Harness state logs."""
     try:
-        results = engine.search(keywords, k=4, project=project)
+        res = engine.restore_session_state(project)
     except Exception as e:
-        results = []
+        return TUIRenderer.render_panel("Restoration Failure", [f"Error: {e}"], status="error")
+        
+    if res.get("status") == "error":
+        return TUIRenderer.render_panel("Restoration Error", [res["message"]], status="error")
         
     lines = [
-        f"Read: {', '.join(read_sources)}",
-        f"Query context: \"{keywords[:50]}...\"",
+        f"Project context parsed successfully.",
+        f"Query context: \"{res['query_context']}...\"",
         "---",
-        "Pre-fetched memory concepts loaded:"
+        "Active Goals:"
     ]
     
-    if results:
-        for res in results:
-            meta = res["metadata"]
-            lines.append(f"- [{meta['rel_path']}] (Relevance: {res['score']:.2f})")
+    if res["active_goals"]:
+        for g in res["active_goals"]:
+            lines.append(f"  🎯 {g}")
     else:
-        lines.append("No highly relevant past concepts found.")
+        lines.append("  No active goals parsed.")
         
-    return TUIRenderer.render_panel(
-        f"Session Init: {project}",
-        lines,
-        status="bootstrap"
-    )
+    lines.append("")
+    lines.append("Blockers / Open Issues:")
+    if res["blockers"]:
+        for b in res["blockers"]:
+            lines.append(f"  ⚠️ {b}")
+    else:
+        lines.append("  No blockers discovered.")
+        
+    lines.append("")
+    lines.append("Recent Discoveries / Decisions:")
+    if res["recent_discoveries"]:
+        for d in res["recent_discoveries"]:
+            lines.append(f"  💡 {d}")
+    else:
+        lines.append("  No recent discoveries recorded.")
+        
+    lines.append("")
+    lines.append("Pre-fetched Relevant Memory Concepts:")
+    if res["recommended_files"]:
+        for f in res["recommended_files"]:
+            lines.append(f"  📄 {f}")
+    else:
+        lines.append("  No high-signal historical concepts matched.")
+        
+    return TUIRenderer.render_panel(f"Session Start: {project}", lines, status="restore")
+
+
+@mcp.tool()
+def memory_explain_search(query: str, k: int = 3, project: str = "") -> str:
+    """Explain search rankings with a clean mathematical score breakdown table."""
+    try:
+        results = engine.explain_search(query, k=k, project=project or None)
+    except Exception as e:
+        return TUIRenderer.render_panel("Explain Failure", [f"Error: {e}"], status="error")
+        
+    if not results:
+        return TUIRenderer.render_panel("Explain: 0 results", [f"No matching documents for: '{query}'"], status="explain")
+        
+    lines = [f"Query: \"{query}\"", "Mathematical Score Breakdown Table:", ""]
+    
+    for idx, res in enumerate(results):
+        lines.append(f"{idx+1}. File: {res['rel_path']}")
+        lines.append(f"   Final Score: {res['final']:.4f}")
+        # Table of details
+        lines.append(f"   ┌────────────┬────────┬──────────┐")
+        lines.append(f"   │ Metric     │ Value  │ Weight   │")
+        lines.append(f"   ├────────────┼────────┼──────────┤")
+        lines.append(f"   │ Dense      │ {res['dense']:.4f} │ x0.45    │")
+        lines.append(f"   │ BM25       │ {res['bm25']:.4f} │ x0.30    │")
+        lines.append(f"   │ Recency    │ {res['recency']:.4f} │ x0.15    │")
+        lines.append(f"   │ Importance │ {res['importance']:.4f} │ x0.10    │")
+        lines.append(f"   └────────────┴────────┴──────────┘")
+        lines.append("")
+        
+    return TUIRenderer.render_panel("Observability: Explain Search", lines, status="explain")
+
+
+@mcp.tool()
+def memory_reflect_session(project: str, conversation_text: str = "") -> str:
+    """Generate a structured session reflection report under directives/sessions/."""
+    try:
+        res = engine.reflect_session(project, conversation_text)
+    except Exception as e:
+        return TUIRenderer.render_panel("Reflection Failure", [f"Error: {e}"], status="error")
+        
+    lines = [
+        f"Session reflection generated report: {Path(res['report_path']).name}",
+        "",
+        "New Concepts:",
+    ]
+    for c in (res["new_concepts"] if res["new_concepts"] else ["None"]):
+        lines.append(f"  - {c}")
+    lines.append("Updated Concepts:")
+    for c in (res["updated_concepts"] if res["updated_concepts"] else ["None"]):
+        lines.append(f"  - {c}")
+    lines.append(f"Decisions:   {len(res['decisions'])} items")
+    lines.append(f"Discoveries: {len(res['discoveries'])} items")
+    lines.append(f"Questions:   {len(res['open_questions'])} items")
+    
+    return TUIRenderer.render_panel("Session Reflection Logged", lines, status="ok")
+
+
+@mcp.tool()
+def memory_materialize_concepts(project: str) -> str:
+    """Materialize parsed session learnings into kebab-case markdown concept nodes."""
+    try:
+        res = engine.materialize_concepts(project)
+    except Exception as e:
+        return TUIRenderer.render_panel("Materialization Failure", [f"Error: {e}"], status="error")
+        
+    if res.get("status") == "error":
+        return TUIRenderer.render_panel("Materialization Error", [res["message"]], status="error")
+        
+    lines = [
+        res.get("message", "Concept materialization pipeline completed."),
+        "",
+        "Materialization Log:"
+    ]
+    if res.get("materialized"):
+        for m in res["materialized"]:
+            lines.append(f"  ✨ {m}")
+    else:
+        lines.append("  No new or modified concepts found to materialize.")
+        
+    return TUIRenderer.render_panel("Concept Materialization", lines, status="ok")
+
+
+@mcp.tool()
+def memory_update_graph(project: str) -> str:
+    """Analyze concept nodes and establish reciprocal bidirectional Obsidian-style [[wikilinks]]."""
+    try:
+        res = engine.update_concept_graph(project)
+    except Exception as e:
+        return TUIRenderer.render_panel("Graph Update Failure", [f"Error: {e}"], status="error")
+        
+    if res.get("status") == "error":
+        return TUIRenderer.render_panel("Graph Update Error", [res["message"]], status="error")
+        
+    lines = [
+        res.get("message", "Graph structure updated."),
+        f"Total links added or normalized: {res.get('links_added_or_normalized', 0)}"
+    ]
+    return TUIRenderer.render_panel("Bidirectional Graph Auto-Linker", lines, status="organize")
+
+
+@mcp.tool()
+def memory_session_commit(project: str, conversation_text: str = "") -> str:
+    """End Session Master Orchestrator: runs reflect, materialize, update graph, and vector index in one step."""
+    try:
+        res = engine.session_commit(project, conversation_text)
+    except Exception as e:
+        return TUIRenderer.render_panel("Session Commit Failure", [f"Error: {e}"], status="error")
+        
+    lines = [
+        f"Master session commit succeeded.",
+        f"Report: {Path(res['report_path']).name}",
+        "",
+        "Extracted Knowledge:",
+        f"  New Concepts:      {', '.join(res['new_concepts']) if res['new_concepts'] else 'None'}",
+        f"  Updated Concepts:  {', '.join(res['updated_concepts']) if res['updated_concepts'] else 'None'}",
+        f"  Decisions Made:    {len(res['decisions'])} items",
+        f"  Discoveries Made:  {len(res['discoveries'])} items",
+        f"  Open Questions:    {len(res['open_questions'])} items",
+        "",
+        "Graph & Index Evolution:",
+        f"  Materialized:      {len(res['materialized_log'])} concepts",
+        f"  Bidirectional links: {res['links_updated']} links updated",
+        f"  Vector Index stats: {res['index_stats']['new']} new, {res['index_stats']['updated']} updated chunks"
+    ]
+    return TUIRenderer.render_panel("Session Commit Complete", lines, status="ok")
 
 
 if __name__ == "__main__":

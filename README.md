@@ -1,8 +1,8 @@
 # opencode-memory (Local-Memory-RAG)
 
-Distributed local-first RAG memory layer and **Harness Engineering Framework** bootstrapper for **opencode** agents.
+Distributed local-first RAG memory layer and **Knowledge Formation Engine** for **opencode** agents.
 
-Keeps a persistent hybrid vector and keyword index of your per-project wiki markdown files. Exposed as an MCP server so memory tools are globally available in every opencode session — with standard dynamic pre-injection and a gorgeous real-time visual console TUI inside your chat window.
+Keeps a persistent hybrid vector and keyword index of your per-project wiki markdown files. Distills conversation logs and workspace modifications into highly durable kebab-case concept nodes, managing an Obsidian-style bidirectional link graph. Exposed as a globally accessible MCP server for every opencode session — with a gorgeous real-time visual console TUI inside your chat window.
 
 ---
 
@@ -14,11 +14,13 @@ graph TB
         YT["project-alpha/directives/wiki_*.md"]
         RS["project-beta/directives/design_wiki.md"]
         AL["learning-hub/courses/**/*.md"]
+        CO["wiki_concepts/*.md (Concept Nodes)"]
+        SE["sessions/YYYY-MM-DD.md (Learnings)"]
     end
 
     subgraph "opencode-memory Engine (~/.config/opencode/memory/)"
         engine["memory_mcp_server.py<br/>(FastMCP over stdio)"]
-        core["memory_engine.py<br/>(dense vector + sparse BM25)"]
+        core["memory_engine.py<br/>(Knowledge Formation & Search)"]
         tui["tui_renderer.py<br/>(Visual Console TUI)"]
         DB[".local_vector_db/ ChromaDB"]
         engine --> core
@@ -31,47 +33,50 @@ graph TB
     end
 
     OC -- "tool: memory_session_start()" --> engine
+    OC -- "tool: memory_session_commit()" --> engine
     OC -- "tool: memory_search()" --> engine
     OC -- "tool: memory_init_project()" --> engine
-    OC -- "tool: memory_consolidate()" --> engine
 
-    core -.->|"indexes wiki/*.md"| YT
-    core -.->|"indexes wiki/*.md"| RS
-    core -.->|"indexes wiki/*.md"| AL
+    core -.->|"reflects and materialize"| SE
+    core -.->|"grows & bidirectionally links"| CO
+    core -.->|"indexes hybrid search"| YT
+    core -.->|"indexes hybrid search"| RS
+    core -.->|"indexes hybrid search"| AL
 ```
 
 ### Key Pillars
-1. **Dynamic Pre-Injection (Option A)** — On session startup, the agent reads `progress.md` and `session-handoff.md`, performs a background semantic search, and dynamically preloads key wiki concepts into its active brain state.
-2. **Visual Process Panels** — Renders stunning double-lined Unicode status panels (`╔═══╗`) in real-time, detailing search statistics, project initializations, and organization details inside the agent's chat stdout.
-3. **Sparse + Dense Hybrid Search** — Integrates fast dense embeddings (`BAAI/bge-small-en-v1.5` via ONNX) with pure-Python sparse keyword scoring (BM25) to guarantee 100% exact term accuracy (APIs, function names, configurations).
-4. **Harness Auto-Bootstrapper** — Single-command bootstrap creates standard Harness Engineering 3-layer layouts (`directives/`, `execution/`, `state/`, `project/`) and standard lifecycle files (`AGENTS.md`, `CLAUDE.md`) in blank repositories.
-5. **Smart Concept Consolidation** — Multi-file deduplication maintainer that scans wiki folders, identifies overlapping files, merges paragraphs cleanly, and removes redundant copies automatically.
-6. **Local & CPU-First** — Powered by ChromaDB + fastembed over ONNX Runtime on CPU. Zero API costs, zero external server dependencies, and immediate warm-model performance on standard hardware.
+1. **Dynamic Pre-Injection (Session Start)** — On session startup, the agent reads progress files, restores goals/blockers, and dynamically preloads key historical concepts into its active brain state.
+2. **Session Reflection Engine** — At session end, the agent reflects on conversation logs and workspace deltas, generating structured YAML/markdown **Session Learning Reports** (`directives/sessions/YYYY-MM-DD.md`) as an explainable audit trail.
+3. **Concept Materialization & Evolution (Session Commit)** — Automatically distills learning reports into lowercase kebab-case concept files (e.g. `directives/wiki_concepts/hook-formats.md`), tracking evidence count, sessions observed, and scaling up confidence metrics (1-5).
+4. **Reciprocal Bidirectional Graph Auto-Linking** — Scans nodes and auto-establishes reciprocal Obsidian-style `[[wikilinks]]` between semantically overlapping concepts to maintain graph density with zero manual work.
+5. **Sparse + Dense Hybrid Search** — Integrates fast dense embeddings (`BAAI/bge-small-en-v1.5` via ONNX) with pure-Python sparse keyword scoring (BM25) to guarantee 100% exact term accuracy (APIs, configurations).
+6. **Harness Auto-Bootstrapper** — Single-command bootstrap creates standard Harness Engineering 3-layer layouts (`directives/`, `execution/`, `state/`, `project/`) and standard lifecycle files (`AGENTS.md`, `CLAUDE.md`) in blank repositories.
+7. **Local & CPU-First** — Powered by ChromaDB + fastembed over ONNX Runtime on CPU. Zero API costs and immediate warm-model performance.
 
 ---
 
 ## Visual Console Panel Example
 
-All tool results are formatted with professional terminal styling:
+All tool results are formatted with professional terminal TUI styling:
 
 ```text
 ╔══════════════════════════════════════════════════════════════════════╗
-║                    Harness Bootstrapping | 🚀 SUCCESS                ║
+║                    Session Commit Complete | 🟢 SUCCESS               ║
 ╠══════════════════════════════════════════════════════════════════════╣
-║ Successfully initialized Harness framework in opencode-memory.      ║
+║ Master session commit succeeded.                                     ║
+║ Report: 2026-06-01.md                                                ║
 ║                                                                      ║
-║ Created Directories:                                                 ║
-║   📁 directives                                                      ║
-║   📁 directives/wiki_concepts                                        ║
-║   📁 execution/core                                                  ║
-║   📁 state                                                           ║
+║ Extracted Knowledge:                                                 ║
+║   New Concepts:      Hook Formats, Voice Over                        ║
+║   Updated Concepts:  None                                            ║
+║   Decisions Made:    1 items                                         ║
+║   Discoveries Made:  1 items                                         ║
+║   Open Questions:    1 items                                         ║
 ║                                                                      ║
-║ Created Baseline Documents:                                          ║
-║   📄 AGENTS.md                                                       ║
-║   📄 CLAUDE.md                                                       ║
-║   📄 directives/wiki_inbox.md                                        ║
-║   📄 directives/progress.md                                          ║
-║   📄 directives/session-handoff.md                                   ║
+║ Graph & Index Evolution:                                             ║
+║   Materialized:      2 concepts                                      ║
+║   Bidirectional links: 2 links updated                               ║
+║   Vector Index stats: 2 new, 0 updated chunks                        ║
 ╚══════════════════════════════════════════════════════════════════════╝
 ```
 
@@ -120,16 +125,18 @@ The memory tools now appear automatically in your tool list.
 
 ---
 
-## Expose Tools Summary
+## Exposed Tools Summary
 
 | Tool Name | Parameters | Purpose / Behavior |
 |:---|:---|:---|
 | `memory_session_start` | `project` | Reads local logs, auto-retrieves past context, preloads memories. |
+| `memory_reflect_session` | `project`, `conversation_text` | Analyzes workspace deltas & logs to write YYYY-MM-DD.md learning reports. |
+| `memory_materialize_concepts` | `project` | Distills report learnings into kebab-case concept files with confidence frontmatter. |
+| `memory_update_graph` | `project` | Analyzes concept nodes and establishes reciprocal bidirectional `[[wikilinks]]`. |
+| `memory_session_commit` | `project`, `conversation_text` | Unified pipeline: runs reflection, concept materialization, graph linking, and indexing. |
 | `memory_search` | `query`, `k`, `project` | BM25 sparse + dense semantic hybrid search across concept files. |
 | `memory_init_project` | `project`, `variant` | Bootstraps the full Harness Framework 3-layer architecture tree. |
 | `memory_consolidate` | `project` | Multi-file semantic deduplication and link graph cleaner. |
-| `memory_write` | `project`, `filename`, `content` | Writes a new wiki concept entry and auto-links related files. |
-| `memory_organize` | `project` | Programmatic equivalent of the Harness Graph Maintainer skill. |
 | `memory_stats` | *(none)* | Displays file counts, vector chunks, and database disk sizes. |
 | `memory_index` | `force` | Triggers a delta or full indexing crawl across all projects. |
 
@@ -140,10 +147,13 @@ The memory tools now appear automatically in your tool list.
 Still useful for quick configurations or local terminal executions:
 
 ```bash
+# Unified Session Commit (reflect, materialize, bidirectional link, re-index)
+uv run python execution/memory_cli.py session-commit project-name --chat "We added voiceover details."
+
 # Bootstrap Harness framework in a new workspace
 uv run python execution/memory_cli.py init new-project-name
 
-# Run auto-prefetch at the start of a terminal session
+# Run auto-prefetch at the start of a session
 uv run python execution/memory_cli.py session-start project-name
 
 # Perform Hybrid search (dense embeddings + sparse BM25)
@@ -151,9 +161,6 @@ uv run python execution/memory_cli.py search "buffer API configurations"
 
 # Consolidate overlapping concepts / deduplicate notes
 uv run python execution/memory_cli.py consolidate project-name
-
-# Run incremental indexing crawl
-uv run python execution/memory_cli.py index --force
 ```
 
 ---
@@ -162,5 +169,5 @@ uv run python execution/memory_cli.py index --force
 
 ```bash
 cd ~/.config/opencode/memory
-uv run python execution/test_memory.py
+uv run python -m unittest execution/test_memory.py
 ```

@@ -20,6 +20,10 @@ class TUIRenderer:
             return "🧹 MAINTAINING"
         elif status in ("BOOTSTRAP", "INIT", "SETUP"):
             return "🚀 BOOTSTRAPPING"
+        elif status in ("EXPLAIN", "DEBUG"):
+            return "🕵️ EXPLAINING"
+        elif status in ("RESTORE", "RESTORING", "SESSION"):
+            return "🧠 RESTORING"
         return f"💡 {status}"
 
     @staticmethod
