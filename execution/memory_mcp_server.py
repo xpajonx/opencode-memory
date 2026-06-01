@@ -510,10 +510,10 @@ def memory_explain_search(query: str, k: int = 3, project: str = "") -> str:
 
 
 @mcp.tool()
-def memory_reflect_session(project: str, conversation_text: str = "") -> str:
-    """Generate a structured session reflection report under directives/sessions/."""
+def memory_reflect_session(project: str, conversation_text: str = "", workspace_changes: dict = None, session_id: str = "") -> str:
+    """Generate a structured session reflection report under directives/sessions/ and store events."""
     try:
-        res = engine.reflect_session(project, conversation_text)
+        res = engine.reflect_session(project, conversation_text, workspace_changes=workspace_changes, session_id=session_id)
     except Exception as e:
         return TUIRenderer.render_panel("Reflection Failure", [f"Error: {e}"], status="error")
         
@@ -529,6 +529,61 @@ def memory_reflect_session(project: str, conversation_text: str = "") -> str:
         lines.append("  - None")
         
     return TUIRenderer.render_panel("Session Reflection Logged", lines, status="ok")
+
+
+@mcp.tool()
+def memory_get_events(project: str, concept: str = "", event_type: str = "", session_id: str = "") -> str:
+    """Query and filter persisted Knowledge Events."""
+    try:
+        events = engine.memory_get_events(project, concept=concept or None, event_type=event_type or None, session_id=session_id or None)
+    except Exception as e:
+        return TUIRenderer.render_panel("Get Events Failure", [f"Error: {e}"], status="error")
+        
+    lines = [f"Project: {project}", f"Total events matched: {len(events)}", ""]
+    for idx, ev in enumerate(events):
+        lines.append(f"{idx+1}. [{ev['event_type'].upper()}] {ev['summary']}")
+        lines.append(f"   ID: {ev['event_id']}")
+        lines.append(f"   Evidence: {ev['evidence']}")
+        lines.append(f"   Confidence: {ev['confidence']}/5")
+        lines.append("")
+        
+    return TUIRenderer.render_panel("Query Events Results", lines, status="ok")
+
+
+@mcp.tool()
+def memory_get_event(project: str, event_id: str) -> str:
+    """Retrieve a single Knowledge Event by its unique ID."""
+    try:
+        ev = engine.memory_get_event(project, event_id)
+    except Exception as e:
+        return TUIRenderer.render_panel("Get Event Failure", [f"Error: {e}"], status="error")
+        
+    import yaml
+    yaml_text = yaml.dump(ev, default_flow_style=False)
+    lines = [
+        f"Event Details (UUID: {event_id})",
+        "",
+        yaml_text.strip()
+    ]
+    return TUIRenderer.render_panel("Knowledge Event Details", lines, status="ok")
+
+
+@mcp.tool()
+def memory_explain_event(project: str, event_id: str) -> str:
+    """Explain event contexts, evidence, and confidence in YAML format."""
+    try:
+        explanation = engine.memory_explain_event(project, event_id)
+    except Exception as e:
+        return TUIRenderer.render_panel("Explain Event Failure", [f"Error: {e}"], status="error")
+        
+    import yaml
+    yaml_text = yaml.dump(explanation, default_flow_style=False)
+    lines = [
+        f"Event Explanation (UUID: {event_id})",
+        "",
+        yaml_text.strip()
+    ]
+    return TUIRenderer.render_panel("Knowledge Event Explanation", lines, status="ok")
 
 
 @mcp.tool()
@@ -575,10 +630,10 @@ def memory_update_graph(project: str) -> str:
 
 
 @mcp.tool()
-def memory_session_commit(project: str, conversation_text: str = "") -> str:
-    """End Session Master Orchestrator: runs reflect, materialize, update graph, and vector index in one step."""
+def memory_session_commit(project: str, conversation_text: str = "", workspace_changes: dict = None, session_id: str = "") -> str:
+    """End Session Master Orchestrator: runs reflect and vector index in one step."""
     try:
-        res = engine.session_commit(project, conversation_text)
+        res = engine.session_commit(project, conversation_text, workspace_changes=workspace_changes, session_id=session_id)
     except Exception as e:
         return TUIRenderer.render_panel("Session Commit Failure", [f"Error: {e}"], status="error")
         

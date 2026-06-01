@@ -216,10 +216,10 @@ def format_explain(query: str, project: str = None, k: int = 3):
         
     print(TUIRenderer.render_panel("Observability: Explain Search", lines, status="explain"))
 
-def format_session_commit(project: str, chat: str = ""):
+def format_session_commit(project: str, chat: str = "", session_id: str = ""):
     engine = MemoryEngine()
     try:
-        res = engine.session_commit(project, chat)
+        res = engine.session_commit(project, chat, session_id=session_id)
     except Exception as e:
         print(TUIRenderer.render_panel("Session Commit Failure", [f"Error: {e}"], status="error"))
         sys.exit(1)
@@ -251,10 +251,10 @@ def format_session_commit(project: str, chat: str = ""):
     ])
     print(TUIRenderer.render_panel("Session Commit Complete", lines, status="ok"))
 
-def format_reflect(project: str, chat: str = ""):
+def format_reflect(project: str, chat: str = "", session_id: str = ""):
     engine = MemoryEngine()
     try:
-        res = engine.reflect_session(project, chat)
+        res = engine.reflect_session(project, chat, session_id=session_id)
     except Exception as e:
         print(TUIRenderer.render_panel("Reflection Failure", [f"Error: {e}"], status="error"))
         sys.exit(1)
@@ -271,6 +271,41 @@ def format_reflect(project: str, chat: str = ""):
         lines.append("  - None")
         
     print(TUIRenderer.render_panel("Session Reflection", lines, status="ok"))
+
+def format_get_events(project: str, concept: str = None, event_type: str = None, session_id: str = None):
+    engine = MemoryEngine()
+    try:
+        events = engine.memory_get_events(project, concept=concept, event_type=event_type, session_id=session_id)
+    except Exception as e:
+        print(TUIRenderer.render_panel("Get Events Failure", [f"Error: {e}"], status="error"))
+        sys.exit(1)
+        
+    lines = [f"Project: {project}", f"Total events matched: {len(events)}", ""]
+    for idx, ev in enumerate(events):
+        lines.append(f"{idx+1}. [{ev['event_type'].upper()}] {ev['summary']}")
+        lines.append(f"   ID: {ev['event_id']}")
+        lines.append(f"   Evidence: {ev['evidence']}")
+        lines.append(f"   Confidence: {ev['confidence']}/5")
+        lines.append("")
+        
+    print(TUIRenderer.render_panel("Query Events Results", lines, status="ok"))
+
+def format_explain_event(project: str, event_id: str):
+    engine = MemoryEngine()
+    try:
+        explanation = engine.memory_explain_event(project, event_id)
+    except Exception as e:
+        print(TUIRenderer.render_panel("Explain Event Failure", [f"Error: {e}"], status="error"))
+        sys.exit(1)
+        
+    import yaml
+    yaml_text = yaml.dump(explanation, default_flow_style=False)
+    lines = [
+        f"Event Explanation (UUID: {event_id})",
+        "",
+        yaml_text.strip()
+    ]
+    print(TUIRenderer.render_panel("Knowledge Event Explanation", lines, status="ok"))
 
 def format_materialize(project: str):
     engine = MemoryEngine()
@@ -362,11 +397,25 @@ def main():
     commit_parser = subparsers.add_parser("session-commit", help="Master session end: reflect, materialize, link, and index")
     commit_parser.add_argument("project", type=str, help="Target project name")
     commit_parser.add_argument("--chat", type=str, default="", help="Optional raw conversation or pre-structured learnings to process")
+    commit_parser.add_argument("--session-id", type=str, default="", help="Deterministic session ID")
 
     # Reflect subparser
     reflect_parser = subparsers.add_parser("reflect", help="Generate structured reflection report from session log")
     reflect_parser.add_argument("project", type=str, help="Target project name")
     reflect_parser.add_argument("--chat", type=str, default="", help="Session log or pre-structured learnings")
+    reflect_parser.add_argument("--session-id", type=str, default="", help="Deterministic session ID")
+
+    # Get events subparser
+    get_events_parser = subparsers.add_parser("get-events", help="Query and filter persisted Knowledge Events")
+    get_events_parser.add_argument("project", type=str, help="Target project name")
+    get_events_parser.add_argument("--concept", type=str, default=None, help="Filter by concept candidate")
+    get_events_parser.add_argument("--type", type=str, default=None, help="Filter by event type")
+    get_events_parser.add_argument("--session-id", type=str, default=None, help="Filter by session ID")
+
+    # Explain event subparser
+    explain_event_parser = subparsers.add_parser("explain-event", help="Explain event contexts, evidence, and confidence")
+    explain_event_parser.add_argument("project", type=str, help="Target project name")
+    explain_event_parser.add_argument("event_id", type=str, help="The UUID of the event")
 
     # Materialize subparser
     materialize_parser = subparsers.add_parser("materialize", help="Materialize newest session learnings into kebab-case concepts")
@@ -395,9 +444,13 @@ def main():
     elif args.command == "explain":
         format_explain(args.query, project=args.project, k=args.k)
     elif args.command == "session-commit":
-        format_session_commit(args.project, chat=args.chat)
+        format_session_commit(args.project, chat=args.chat, session_id=args.session_id)
     elif args.command == "reflect":
-        format_reflect(args.project, chat=args.chat)
+        format_reflect(args.project, chat=args.chat, session_id=args.session_id)
+    elif args.command == "get-events":
+        format_get_events(args.project, concept=args.concept, event_type=args.type, session_id=args.session_id)
+    elif args.command == "explain-event":
+        format_explain_event(args.project, event_id=args.event_id)
     elif args.command == "materialize":
         format_materialize(args.project)
     elif args.command == "update-graph":

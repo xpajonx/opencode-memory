@@ -398,6 +398,134 @@ This is concept B which discusses general layouts.""")
         text_a = file_a.read_text()
         self.assertIn("[[concept_002|Concept B]]", text_a)
 
+    def test_event_creation_and_persistence(self):
+        self.engine.init_project("sprint1-project", variant="wiki")
+        proj_dir = self.test_projects / "sprint1-project"
+        
+        chat_text = "We think BM25 weighting should be higher. We tested it and verified retrieval improved 18."
+        res = self.engine.reflect_session("sprint1-project", chat_text, session_id="test_sess_001")
+        self.assertEqual(res["status"], "success")
+        
+        # Verify events are stored in events.jsonl
+        events = self.engine._load_event_store("sprint1-project")
+        self.assertGreater(len(events), 0)
+        
+        # Verify schema v1
+        for ev in events:
+            self.assertEqual(ev["project"], "sprint1-project")
+            self.assertEqual(ev["session_id"], "test_sess_001")
+            self.assertEqual(ev["schema_version"], 1)
+            self.assertIn("event_id", ev)
+            self.assertIn("timestamp", ev)
+            self.assertIn("event_type", ev)
+            self.assertIn("concept_candidates", ev)
+            self.assertIn("summary", ev)
+            self.assertIn("evidence", ev)
+            self.assertIn("confidence", ev)
+            self.assertIn("source", ev)
+
+    def test_event_immutability(self):
+        self.engine.init_project("immutable-project", variant="wiki")
+        
+        # Append an event directly
+        event = {
+            "event_id": "test-uuid-1",
+            "timestamp": "2026-06-01T09:00:00Z",
+            "project": "immutable-project",
+            "session_id": "session-1",
+            "event_type": "decision",
+            "concept_candidates": ["test-concept"],
+            "summary": "Decision: test concept",
+            "evidence": "Initial decision made",
+            "confidence": 3,
+            "source": "chat",
+            "schema_version": 1
+        }
+        self.engine._append_event("immutable-project", event)
+        
+        # Read the event back
+        events = self.engine._load_event_store("immutable-project")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event_id"], "test-uuid-1")
+        
+        # Try appending another event to verify append-only behavior (both should exist)
+        event2 = dict(event, event_id="test-uuid-2", evidence="Second decision")
+        self.engine._append_event("immutable-project", event2)
+        
+        events_after = self.engine._load_event_store("immutable-project")
+        self.assertEqual(len(events_after), 2)
+        self.assertEqual(events_after[0]["event_id"], "test-uuid-1")
+        self.assertEqual(events_after[1]["event_id"], "test-uuid-2")
+
+    def test_event_query(self):
+        self.engine.init_project("query-project", variant="wiki")
+        
+        # Seed 3 different events
+        self.engine._append_event("query-project", {
+            "event_id": "e1", "timestamp": "2026", "project": "query-project", "session_id": "s1",
+            "event_type": "hypothesis", "concept_candidates": ["bm25-weight"], "summary": "H1", "evidence": "E1",
+            "confidence": 3, "source": "chat", "schema_version": 1
+        })
+        self.engine._append_event("query-project", {
+            "event_id": "e2", "timestamp": "2026", "project": "query-project", "session_id": "s1",
+            "event_type": "validation", "concept_candidates": ["bm25-weight"], "summary": "V1", "evidence": "E2",
+            "confidence": 4, "source": "chat", "schema_version": 1
+        })
+        self.engine._append_event("query-project", {
+            "event_id": "e3", "timestamp": "2026", "project": "query-project", "session_id": "s2",
+            "event_type": "failure", "concept_candidates": ["auto-linking"], "summary": "F1", "evidence": "E3",
+            "confidence": 2, "source": "chat", "schema_version": 1
+        })
+        
+        # Query by concept candidate
+        filtered_by_concept = self.engine.memory_get_events("query-project", concept="bm25-weight")
+        self.assertEqual(len(filtered_by_concept), 2)
+        self.assertCountEqual([ev["event_id"] for ev in filtered_by_concept], ["e1", "e2"])
+        
+        # Query by event type
+        filtered_by_type = self.engine.memory_get_events("query-project", event_type="failure")
+        self.assertEqual(len(filtered_by_type), 1)
+        self.assertEqual(filtered_by_type[0]["event_id"], "e3")
+        
+        # Query by session id
+        filtered_by_session = self.engine.memory_get_events("query-project", session_id="s1")
+        self.assertEqual(len(filtered_by_session), 2)
+        
+        # Retrieve single event
+        ev = self.engine.memory_get_event("query-project", "e2")
+        self.assertEqual(ev["event_id"], "e2")
+        self.assertEqual(ev["confidence"], 4)
+
+    def test_explain_event(self):
+        self.engine.init_project("explain-project", variant="wiki")
+        self.engine._append_event("explain-project", {
+            "event_id": "ex1", "timestamp": "2026", "project": "explain-project", "session_id": "s1",
+            "event_type": "decision", "concept_candidates": ["graph-db"], "summary": "D1", "evidence": "Decided to use Neo4j",
+            "confidence": 5, "source": "chat", "schema_version": 1
+        })
+        
+        exp = self.engine.memory_explain_event("explain-project", "ex1")
+        self.assertEqual(exp["event"], "ex1")
+        self.assertEqual(exp["type"], "decision")
+        self.assertEqual(exp["source"], "chat")
+        self.assertEqual(exp["evidence"], "Decided to use Neo4j")
+        self.assertEqual(exp["confidence"], 5)
+
+    def test_sprint1_no_concept_pollution(self):
+        self.engine.init_project("clean-project", variant="wiki")
+        proj_dir = self.test_projects / "clean-project"
+        
+        chat_text = "We think BM25 weighting should be higher. We tested it and verified retrieval improved 18%."
+        
+        # Execute master session commit
+        res = self.engine.session_commit("clean-project", chat_text, session_id="test_sess_002")
+        self.assertEqual(res["status"], "success")
+        
+        # Assert that NO concept markdown files were created in directives/wiki_concepts/
+        concepts_dir = proj_dir / "directives" / "wiki_concepts"
+        concept_files = list(concepts_dir.glob("concept_*.md"))
+        self.assertEqual(len(concept_files), 0, "Concept markdown files should not be materialized during Sprint 1.")
+
 
 if __name__ == "__main__":
     unittest.main()

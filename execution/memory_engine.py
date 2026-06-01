@@ -990,14 +990,83 @@ class MemoryEngine:
             "deleted": deleted
         }
 
-    def reflect_session(self, project: str, conversation_text: str = "") -> Dict[str, Any]:
-        """Perform Session Reflection. Scans workspace deltas and extracts event-driven knowledge events."""
-        deltas = self.detect_workspace_deltas(project)
+    def _load_event_store(self, project: str) -> List[Dict[str, Any]]:
+        """Load project's state/events.jsonl."""
+        project_dir = PROJECTS_DIR / project
+        events_file = project_dir / "state" / "events.jsonl"
+        if not events_file.exists():
+            return []
         
+        events = []
+        try:
+            with open(events_file, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        events.append(json.loads(line))
+        except Exception as e:
+            print(f"Error loading event store: {e}", file=sys.stderr)
+        return events
+
+    def _append_event(self, project: str, event: Dict[str, Any]):
+        """Append a valid Knowledge Event to project's state/events.jsonl."""
+        project_dir = PROJECTS_DIR / project
+        state_dir = project_dir / "state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        events_file = state_dir / "events.jsonl"
+        
+        # Validate schema
+        required_keys = ["event_id", "timestamp", "project", "session_id", "event_type", "concept_candidates", "summary", "evidence", "confidence", "source", "schema_version"]
+        for key in required_keys:
+            if key not in event:
+                raise ValueError(f"Missing required field {key} in Knowledge Event schema.")
+        
+        # Ensure exact type checks
+        if not isinstance(event["event_id"], str):
+            raise TypeError("event_id must be a string")
+        if not isinstance(event["timestamp"], str):
+            raise TypeError("timestamp must be a string")
+        if not isinstance(event["project"], str):
+            raise TypeError("project must be a string")
+        if not isinstance(event["session_id"], str):
+            raise TypeError("session_id must be a string")
+        if not isinstance(event["event_type"], str) or event["event_type"] not in ["hypothesis", "observation", "experiment", "validation", "failure", "decision", "deprecation"]:
+            raise ValueError(f"Invalid event_type: {event.get('event_type')}")
+        if not isinstance(event["concept_candidates"], list):
+            raise TypeError("concept_candidates must be a list of strings")
+        if not isinstance(event["summary"], str):
+            raise TypeError("summary must be a string")
+        if not isinstance(event["evidence"], str):
+            raise TypeError("evidence must be a string")
+        if not isinstance(event["confidence"], int) or not (1 <= event["confidence"] <= 5):
+            raise ValueError("confidence must be an integer between 1 and 5")
+        if not isinstance(event["source"], str):
+            raise TypeError("source must be a string")
+        if not isinstance(event["schema_version"], int):
+            raise TypeError("schema_version must be an integer")
+            
+        try:
+            with open(events_file, "a", encoding="utf-8") as f:
+                f.write(json.dumps(event) + "\n")
+        except Exception as e:
+            print(f"Error appending event: {e}", file=sys.stderr)
+            raise e
+
+    def reflect_session(self, project: str, conversation_text: str = "", workspace_changes: Dict[str, List[str]] = None, session_id: str = "") -> Dict[str, Any]:
+        """Perform Session Reflection. Scans workspace deltas and extracts event-driven knowledge events."""
+        if workspace_changes is None:
+            workspace_changes = self.detect_workspace_deltas(project)
+        
+        if not session_id:
+            session_id = f"session_{time.strftime('%Y%m%d_%H%M%S')}"
+
         knowledge_events = []
         
         # 1. Automatically classify concepts from workspace file deltas
-        for path_str in deltas["created"]:
+        created_paths = workspace_changes.get("created", [])
+        modified_paths = workspace_changes.get("modified", [])
+        
+        for path_str in created_paths:
             p = Path(path_str)
             if "wiki_concepts" in p.parts or "design_wiki_concepts" in p.parts:
                 concept_name = p.stem.replace("_", " ").replace("-", " ").title()
@@ -1005,10 +1074,11 @@ class MemoryEngine:
                     "type": "decision",
                     "concept": concept_name,
                     "evidence": f"Created concept node: {p.name}",
-                    "confidence": 1
+                    "confidence": 1,
+                    "source": "diff"
                 })
                 
-        for path_str in deltas["modified"]:
+        for path_str in modified_paths:
             p = Path(path_str)
             if "wiki_concepts" in p.parts or "design_wiki_concepts" in p.parts:
                 concept_name = p.stem.replace("_", " ").replace("-", " ").title()
@@ -1016,7 +1086,8 @@ class MemoryEngine:
                     "type": "observation",
                     "concept": concept_name,
                     "evidence": f"Modified concept node: {p.name}",
-                    "confidence": 1
+                    "confidence": 1,
+                    "source": "diff"
                 })
 
         # 2. Try parsing structured data from conversation_text (JSON / YAML / Markdown sections)
@@ -1042,7 +1113,8 @@ class MemoryEngine:
                         "type": t.strip(),
                         "concept": c.strip(),
                         "evidence": ev.strip() if ev else "Session logs",
-                        "confidence": 1
+                        "confidence": 1,
+                        "source": "chat"
                     })
                 parsed_structured = True
 
@@ -1093,17 +1165,63 @@ class MemoryEngine:
                         "type": event_type,
                         "concept": matched_concept,
                         "evidence": s_clean,
-                        "confidence": 1
+                        "confidence": 1,
+                        "source": "chat"
                     })
 
-        # Deduplicate events
+        # Deduplicate events based on type, concept candidate, and evidence
         seen_events = set()
         deduped_events = []
+        import uuid
+        canonical_events = []
+        
         for ev in knowledge_events:
-            key = (ev["type"].lower(), ev["concept"].lower(), ev["evidence"].lower())
+            e_type = ev.get("type", "observation").lower().strip()
+            valid_types = ["hypothesis", "observation", "experiment", "validation", "failure", "decision", "deprecation"]
+            if e_type not in valid_types:
+                e_type = "observation"
+                
+            concept_name = ev.get("concept", "General Learning")
+            concept_candidate = re.sub(r"[^a-zA-Z0-9\s-]", "", concept_name).strip().replace(" ", "-").lower()
+            if not concept_candidate:
+                concept_candidate = "general-learning"
+                
+            evidence = ev.get("evidence", "").strip()
+            if not evidence:
+                evidence = "Extracted from session logs."
+                
+            key = (e_type, concept_candidate, evidence.lower())
             if key not in seen_events:
                 seen_events.add(key)
                 deduped_events.append(ev)
+                
+                # Build canonical schema v1 event
+                event_id = str(uuid.uuid4())
+                timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                summary = f"{e_type.title()}: {concept_name}"
+                confidence = ev.get("confidence", 1)
+                if not isinstance(confidence, int) or not (1 <= confidence <= 5):
+                    confidence = 1
+                source = ev.get("source", "chat")
+                
+                canonical_event = {
+                    "event_id": event_id,
+                    "timestamp": timestamp,
+                    "project": project,
+                    "session_id": session_id,
+                    "event_type": e_type,
+                    "concept_candidates": [concept_candidate],
+                    "summary": summary,
+                    "evidence": evidence,
+                    "confidence": confidence,
+                    "source": source,
+                    "schema_version": 1
+                }
+                canonical_events.append(canonical_event)
+
+        # Write each canonical event to event store
+        for ev in canonical_events:
+            self._append_event(project, ev)
 
         # Write Session Learning Report
         project_dir = PROJECTS_DIR / project
@@ -1117,7 +1235,16 @@ class MemoryEngine:
             report_file = sessions_dir / f"{date_str}_{int(time.time() % 100000)}.md"
 
         import yaml
-        yaml_content = yaml.dump({"knowledge_events": deduped_events}, default_flow_style=False)
+        yaml_events = []
+        for ev in canonical_events:
+            yaml_events.append({
+                "type": ev["event_type"],
+                "concept": ev["concept_candidates"][0].replace("-", " ").title(),
+                "evidence": ev["evidence"],
+                "confidence": ev["confidence"]
+            })
+            
+        yaml_content = yaml.dump({"knowledge_events": yaml_events}, default_flow_style=False)
 
         report_content = f"""---
 date: {date_str}
@@ -1136,7 +1263,8 @@ project: {project}
         return {
             "status": "success",
             "report_path": str(report_file),
-            "knowledge_events": deduped_events
+            "knowledge_events": yaml_events,
+            "canonical_events": canonical_events
         }
 
     def _load_concept_registry(self, project: str) -> Dict[str, Any]:
@@ -1476,28 +1604,57 @@ aliases: {fm_aliases}
             "links_added_or_normalized": links_added_count
         }
 
-    def session_commit(self, project: str, conversation_text: str = "") -> Dict[str, Any]:
-        """Master Proactive Orchestrator. Performs reflection, materialization, bidirectional linking, and indexing."""
-        reflection = self.reflect_session(project, conversation_text)
-        if reflection["status"] == "error":
-            return reflection
+    def memory_get_events(self, project: str, concept: str = None, event_type: str = None, session_id: str = None) -> List[Dict[str, Any]]:
+        """Query Event Store filtered by concept candidate, event type, or session ID."""
+        events = self._load_event_store(project)
+        filtered = []
+        for ev in events:
+            if concept:
+                c_clean = concept.strip().replace(" ", "-").lower()
+                if c_clean not in [c.lower() for c in ev.get("concept_candidates", [])]:
+                    continue
+            if event_type:
+                if ev.get("event_type", "").lower() != event_type.strip().lower():
+                    continue
+            if session_id:
+                if ev.get("session_id", "").lower() != session_id.strip().lower():
+                    continue
+            filtered.append(ev)
+        return filtered
 
-        materialize = self.materialize_concepts(project)
-        if materialize["status"] == "error":
-            return materialize
+    def memory_get_event(self, project: str, event_id: str) -> Dict[str, Any]:
+        """Retrieve a single Knowledge Event by its unique ID."""
+        events = self._load_event_store(project)
+        for ev in events:
+            if ev.get("event_id") == event_id:
+                return ev
+        raise KeyError(f"Event ID {event_id} not found in project {project}.")
 
-        graph = self.update_concept_graph(project)
-        if graph["status"] == "error":
-            return graph
+    def memory_explain_event(self, project: str, event_id: str) -> Dict[str, Any]:
+        """Explain an event by returning a structured YAML format including type, source, evidence, and confidence."""
+        ev = self.memory_get_event(project, event_id)
+        return {
+            "event": ev["event_id"],
+            "type": ev["event_type"],
+            "source": ev["source"],
+            "evidence": ev["evidence"],
+            "confidence": ev["confidence"]
+        }
 
+    def session_commit(self, project: str, conversation_text: str = "", workspace_changes: Dict[str, List[str]] = None, session_id: str = "") -> Dict[str, Any]:
+        """Master Proactive Session Commit (Sprint 1). Extracts, validates, and persists Knowledge Events (no concept graph/files)."""
+        res = self.reflect_session(project, conversation_text, workspace_changes, session_id)
+        if res["status"] == "error":
+            return res
+            
         index_stats = self.index_all(force=True)
-
+        
         return {
             "status": "success",
-            "report_path": reflection["report_path"],
-            "knowledge_events": reflection["knowledge_events"],
-            "materialized_log": materialize["materialized"],
-            "links_updated": graph["links_added_or_normalized"],
+            "report_path": res["report_path"],
+            "knowledge_events": res["knowledge_events"],
+            "materialized_log": [],
+            "links_updated": 0,
             "index_stats": index_stats
         }
 
