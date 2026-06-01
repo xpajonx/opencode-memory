@@ -217,31 +217,32 @@ class TestMemoryRAG(unittest.TestCase):
             json.dump({}, f)
             
         chat_text = """
-        We discussed Youtube Hooks and TTS Synthesizer.
-        We decided to use the 9-hook framework because it increases retention.
-        We learned that voiceover synthesis sounds much cleaner at 22kHz than 16kHz.
-        What is the best format for video composition?
+        We think BM25 weighting should be higher in our next launch.
+        We tested the new BM25 weights on retrieval quality yesterday.
+        We verified retrieval improved 18% with the new formula!
+        However, the automatic top-3 auto-linking produced noisy graphs.
+        We decided to use concept-centric wiki architecture instead.
+        The old direct file linking strategy is retired and no longer recommended.
         """
         
         res = self.engine.reflect_session("youtube-shorts", chat_text)
         self.assertEqual(res["status"], "success")
-        self.assertIn("New Test Concept", res["new_concepts"])
-        self.assertTrue(any("9-hook framework" in d for d in res["decisions"]))
-        self.assertTrue(any("22kHz" in d for d in res["discoveries"]))
-        self.assertTrue(any("video composition" in q for q in res["open_questions"]))
         
-        report_path = Path(res["report_path"])
-        self.assertTrue(report_path.exists())
-        report_text = report_path.read_text()
-        self.assertIn("New Test Concept", report_text)
-        self.assertIn("9-hook framework", report_text)
+        events = res["knowledge_events"]
+        self.assertTrue(any(ev["type"] == "hypothesis" for ev in events))
+        self.assertTrue(any(ev["type"] == "experiment" for ev in events))
+        self.assertTrue(any(ev["type"] == "validation" for ev in events))
+        self.assertTrue(any(ev["type"] == "failure" for ev in events))
+        self.assertTrue(any(ev["type"] == "decision" for ev in events))
+        self.assertTrue(any(ev["type"] == "deprecation" for ev in events))
 
-    def test_concept_materialization(self):
+    def test_concept_registry_lifecycle(self):
         self.engine.init_project("materialize-project", variant="wiki")
         proj_dir = self.test_projects / "materialize-project"
         sessions_dir = proj_dir / "directives" / "sessions"
         sessions_dir.mkdir(parents=True, exist_ok=True)
         
+        # 1. First session: Create candidate concept (hypothesis)
         report_file = sessions_dir / "2026-06-01.md"
         with open(report_file, "w", encoding="utf-8") as f:
             f.write("""---
@@ -250,51 +251,141 @@ project: materialize-project
 ---
 # Session Learning Report
 
-## New Concepts
-- Hook Formats
-- Piper TTS
-
-## Updated Concepts
-- None
-
-## Decisions
-- Use 9-hook taxonomy
-
-## Discoveries
-- Information gaps are very effective
+## Knowledge Events
+```yaml
+knowledge_events:
+  - type: hypothesis
+    concept: hook-formats
+    evidence: We think hook formats increase retention.
+```
 """)
 
         res = self.engine.materialize_concepts("materialize-project")
         self.assertEqual(res["status"], "success")
-        self.assertEqual(len(res["materialized"]), 2)
         
-        hook_file = proj_dir / "directives" / "wiki_concepts" / "hook-formats.md"
+        # Candidate concepts should NOT write to disk
+        hook_file = proj_dir / "directives" / "wiki_concepts" / "concept_001.md"
+        self.assertFalse(hook_file.exists())
+        
+        # Verify candidate status in registry
+        reg = self.engine._load_concept_registry("materialize-project")
+        self.assertEqual(reg["concept_001"]["status"], "candidate")
+
+        # 2. Second session: Emerging concept
+        report_file2 = sessions_dir / "2026-06-02.md"
+        with open(report_file2, "w", encoding="utf-8") as f:
+            f.write("""---
+date: 2026-06-02
+project: materialize-project
+---
+# Session Learning Report
+
+## Knowledge Events
+```yaml
+knowledge_events:
+  - type: observation
+    concept: hook-formats
+    evidence: Observed hook formats again.
+```
+""")
+        self.engine.materialize_concepts("materialize-project")
+        reg = self.engine._load_concept_registry("materialize-project")
+        self.assertEqual(reg["concept_001"]["status"], "emerging")
+        self.assertFalse(hook_file.exists())
+
+        # 3. Third session: Validations and evidence counts make it Validated
+        report_file3 = sessions_dir / "2026-06-03.md"
+        with open(report_file3, "w", encoding="utf-8") as f:
+            f.write("""---
+date: 2026-06-03
+project: materialize-project
+---
+# Session Learning Report
+
+## Knowledge Events
+```yaml
+knowledge_events:
+  - type: validation
+    concept: hook-formats
+    evidence: Success metric 3 validated.
+  - type: validation
+    concept: hook-formats
+    evidence: Confirmed by 5 analytics reports.
+```
+""")
+        self.engine.materialize_concepts("materialize-project")
+        reg = self.engine._load_concept_registry("materialize-project")
+        self.assertEqual(reg["concept_001"]["status"], "validated")
+        
+        # Now validated node must be materialized as markdown node
         self.assertTrue(hook_file.exists())
         hook_text = hook_file.read_text()
-        self.assertIn("confidence: 1", hook_text)
-        self.assertIn("evidence_count: 1", hook_text)
-        
-        res2 = self.engine.materialize_concepts("materialize-project")
-        hook_text2 = hook_file.read_text()
-        self.assertIn("confidence: 2", hook_text2)
-        self.assertIn("evidence_count: 2", hook_text2)
+        self.assertIn("status: validated", hook_text)
+
+        # 4. Fourth session: Deprecation deletes node
+        report_file4 = sessions_dir / "2026-06-04.md"
+        with open(report_file4, "w", encoding="utf-8") as f:
+            f.write("""---
+date: 2026-06-04
+project: materialize-project
+---
+# Session Learning Report
+
+## Knowledge Events
+```yaml
+knowledge_events:
+  - type: deprecation
+    concept: hook-formats
+    evidence: Old strategy is deprecated.
+```
+""")
+        self.engine.materialize_concepts("materialize-project")
+        reg = self.engine._load_concept_registry("materialize-project")
+        self.assertEqual(reg["concept_001"]["status"], "deprecated")
+        self.assertFalse(hook_file.exists())
 
     def test_bidirectional_linking_graph(self):
         self.engine.init_project("graph-project", variant="wiki")
-        concepts_dir = self.test_projects / "graph-project" / "directives" / "wiki_concepts"
+        proj_dir = self.test_projects / "graph-project"
+        concepts_dir = proj_dir / "directives" / "wiki_concepts"
         concepts_dir.mkdir(parents=True, exist_ok=True)
         
-        file_a = concepts_dir / "concept-a.md"
+        # Pre-seed concept registry
+        registry = {
+            "concept_001": {
+                "canonical_name": "concept-a",
+                "aliases": ["concept a"],
+                "status": "validated",
+                "confidence": 3,
+                "evidence_count": 3,
+                "session_count": 3
+            },
+            "concept_002": {
+                "canonical_name": "concept-b",
+                "aliases": ["concept b"],
+                "status": "validated",
+                "confidence": 3,
+                "evidence_count": 3,
+                "session_count": 3
+            }
+        }
+        self.engine._save_concept_registry("graph-project", registry)
+        
+        file_a = concepts_dir / "concept_001.md"
         with open(file_a, "w", encoding="utf-8") as f:
             f.write("""---
-name: "Concept A"
+concept_id: concept_001
+canonical_name: concept-a
+status: validated
 ---
-This is concept A which depends heavily on concept b.""")
+This is concept A which mentions concept-b.""")
             
-        file_b = concepts_dir / "concept-b.md"
+        file_b = concepts_dir / "concept_002.md"
         with open(file_b, "w", encoding="utf-8") as f:
             f.write("""---
-name: "Concept B"
+concept_id: concept_002
+canonical_name: concept-b
+status: validated
 ---
 This is concept B which discusses general layouts.""")
 
@@ -302,10 +393,10 @@ This is concept B which discusses general layouts.""")
         self.assertEqual(res["status"], "success")
         
         text_b = file_b.read_text()
-        self.assertIn("[[concept-a]]", text_b)
+        self.assertIn("[[concept_001|Concept A]]", text_b)
         
         text_a = file_a.read_text()
-        self.assertIn("[[concept-b]]", text_a)
+        self.assertIn("[[concept_002|Concept B]]", text_a)
 
 
 if __name__ == "__main__":

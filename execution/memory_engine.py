@@ -991,27 +991,33 @@ class MemoryEngine:
         }
 
     def reflect_session(self, project: str, conversation_text: str = "") -> Dict[str, Any]:
-        """Perform Session Reflection. Scans workspace deltas and extracts concepts, decisions, and discoveries."""
+        """Perform Session Reflection. Scans workspace deltas and extracts event-driven knowledge events."""
         deltas = self.detect_workspace_deltas(project)
         
-        new_concepts = []
-        updated_concepts = []
-        decisions = []
-        discoveries = []
-        open_questions = []
+        knowledge_events = []
         
         # 1. Automatically classify concepts from workspace file deltas
         for path_str in deltas["created"]:
             p = Path(path_str)
             if "wiki_concepts" in p.parts or "design_wiki_concepts" in p.parts:
                 concept_name = p.stem.replace("_", " ").replace("-", " ").title()
-                new_concepts.append(concept_name)
+                knowledge_events.append({
+                    "type": "decision",
+                    "concept": concept_name,
+                    "evidence": f"Created concept node: {p.name}",
+                    "confidence": 1
+                })
                 
         for path_str in deltas["modified"]:
             p = Path(path_str)
             if "wiki_concepts" in p.parts or "design_wiki_concepts" in p.parts:
                 concept_name = p.stem.replace("_", " ").replace("-", " ").title()
-                updated_concepts.append(concept_name)
+                knowledge_events.append({
+                    "type": "observation",
+                    "concept": concept_name,
+                    "evidence": f"Modified concept node: {p.name}",
+                    "confidence": 1
+                })
 
         # 2. Try parsing structured data from conversation_text (JSON / YAML / Markdown sections)
         parsed_structured = False
@@ -1021,71 +1027,23 @@ class MemoryEngine:
         if text_clean.startswith("{") and text_clean.endswith("}"):
             try:
                 data = json.loads(text_clean)
-                new_concepts.extend(data.get("new_concepts", []))
-                updated_concepts.extend(data.get("updated_concepts", []))
-                decisions.extend(data.get("decisions", []))
-                discoveries.extend(data.get("discoveries", []))
-                open_questions.extend(data.get("open_questions", []))
-                parsed_structured = True
+                if "knowledge_events" in data:
+                    knowledge_events.extend(data["knowledge_events"])
+                    parsed_structured = True
             except Exception:
                 pass
                 
-        # Check for YAML blocks or Markdown sections
+        # Check for YAML-like list block of knowledge_events
         if not parsed_structured:
-            parsed_new = []
-            parsed_updated = []
-            parsed_decisions = []
-            parsed_discoveries = []
-            parsed_questions = []
-            current_section = None
-            for line in conversation_text.split("\n"):
-                line_str = line.strip()
-                if not line_str:
-                    continue
-                
-                lower_line = line_str.lower()
-                if "new concept" in lower_line or "new_concepts" in lower_line:
-                    current_section = "new_concepts"
-                    continue
-                elif "updated concept" in lower_line or "updated_concepts" in lower_line:
-                    current_section = "updated_concepts"
-                    continue
-                elif "decision" in lower_line:
-                    current_section = "decisions"
-                    continue
-                elif "discover" in lower_line:
-                    current_section = "discoveries"
-                    continue
-                elif "question" in lower_line:
-                    current_section = "open_questions"
-                    continue
-                elif line_str.startswith("#") or line_str.endswith(":"):
-                    current_section = None
-                    continue
-                
-                # Extract bullet points
-                if line_str.startswith("-") or line_str.startswith("*") or (line_str[0].isdigit() if line_str else False):
-                    clean_item = re.sub(r"^[-*\d\.\s\[\]x/]+", "", line_str).strip()
-                    if not clean_item:
-                        continue
-                        
-                    if current_section == "new_concepts":
-                        parsed_new.append(clean_item)
-                    elif current_section == "updated_concepts":
-                        parsed_updated.append(clean_item)
-                    elif current_section == "decisions":
-                        parsed_decisions.append(clean_item)
-                    elif current_section == "discoveries":
-                        parsed_discoveries.append(clean_item)
-                    elif current_section == "open_questions":
-                        parsed_questions.append(clean_item)
-            
-            if parsed_new or parsed_updated or parsed_decisions or parsed_discoveries or parsed_questions:
-                new_concepts.extend(parsed_new)
-                updated_concepts.extend(parsed_updated)
-                decisions.extend(parsed_decisions)
-                discoveries.extend(parsed_discoveries)
-                open_questions.extend(parsed_questions)
+            events_match = re.findall(r"-\s*type:\s*(\w+)\s*\n\s*concept:\s*([^\n]+)(?:\s*\n\s*evidence:\s*([^\n]+))?", conversation_text)
+            if events_match:
+                for t, c, ev in events_match:
+                    knowledge_events.append({
+                        "type": t.strip(),
+                        "concept": c.strip(),
+                        "evidence": ev.strip() if ev else "Session logs",
+                        "confidence": 1
+                    })
                 parsed_structured = True
 
         # Heuristic extraction if raw unformatted text
@@ -1097,28 +1055,55 @@ class MemoryEngine:
                     continue
                 
                 lower_s = s_clean.lower()
-                if any(k in lower_s for k in ["we decided", "let's use", "will use", "should use", "we chose", "must use"]):
-                    decisions.append(s_clean)
-                elif any(k in lower_s for k in ["discovered", "learned", "found out", "realized", "effective", "works best"]):
-                    discoveries.append(s_clean)
-                elif s_clean.endswith("?") or any(s_clean.startswith(w) for w in ["How", "Why", "What", "Does", "Is"]):
-                    open_questions.append(s_clean)
-                else:
+                event_type = None
+                
+                if any(k in lower_s for k in ["we think", "we believe", "it might", "hypothesis"]):
+                    event_type = "hypothesis"
+                elif any(k in lower_s for k in ["we tested", "we tried", "testing", "experiment"]):
+                    event_type = "experiment"
+                elif any(k in lower_s for k in ["improved", "success", "confirmed", "validated", "validation"]):
+                    event_type = "validation"
+                elif any(k in lower_s for k in ["failed", "bug", "error", "produced noisy", "failure"]):
+                    event_type = "failure"
+                elif any(k in lower_s for k in ["we decided", "let's use", "decision"]):
+                    event_type = "decision"
+                elif any(k in lower_s for k in ["deprecated", "no longer recommended", "retired", "deprecation"]):
+                    event_type = "deprecation"
+                elif any(k in lower_s for k in ["observed", "noticed", "discovered", "learned", "observation"]):
+                    event_type = "observation"
+                
+                if event_type:
+                    matched_concept = "General Learning"
                     quoted = re.findall(r"['\"`]([^'\n`\"]+)['\"`]", s_clean)
-                    for q in quoted:
-                        if len(q) < 30 and not any(k in q.lower() for k in [".py", ".md", "git"]):
-                            new_concepts.append(q.title())
+                    if quoted:
+                        matched_concept = quoted[0].title()
+                    else:
+                        registry = self._load_concept_registry(project)
+                        for cid, data in registry.items():
+                            cname = data["canonical_name"].lower()
+                            if cname.replace("-", " ") in lower_s:
+                                matched_concept = data["canonical_name"].title()
+                                break
+                            for alias in data.get("aliases", []):
+                                if alias.lower() in lower_s:
+                                    matched_concept = alias.title()
+                                    break
+                                    
+                    knowledge_events.append({
+                        "type": event_type,
+                        "concept": matched_concept,
+                        "evidence": s_clean,
+                        "confidence": 1
+                    })
 
-        # Deduplicate list elements while preserving order
-        def dedup(lst):
-            seen = set()
-            return [x for x in lst if not (x.lower() in seen or seen.add(x.lower()))]
-
-        new_concepts = dedup(new_concepts)
-        updated_concepts = dedup(updated_concepts)
-        decisions = dedup(decisions)
-        discoveries = dedup(discoveries)
-        open_questions = dedup(open_questions)
+        # Deduplicate events
+        seen_events = set()
+        deduped_events = []
+        for ev in knowledge_events:
+            key = (ev["type"].lower(), ev["concept"].lower(), ev["evidence"].lower())
+            if key not in seen_events:
+                seen_events.add(key)
+                deduped_events.append(ev)
 
         # Write Session Learning Report
         project_dir = PROJECTS_DIR / project
@@ -1131,48 +1116,102 @@ class MemoryEngine:
         if report_file.exists():
             report_file = sessions_dir / f"{date_str}_{int(time.time() % 100000)}.md"
 
+        import yaml
+        yaml_content = yaml.dump({"knowledge_events": deduped_events}, default_flow_style=False)
+
         report_content = f"""---
 date: {date_str}
 project: {project}
 ---
 # Session Learning Report — {date_str}
 
-## New Concepts
+## Knowledge Events
+```yaml
+{yaml_content.strip()}
+```
 """
-        for c in (new_concepts if new_concepts else ["None"]):
-            report_content += f"- {c}\n"
-            
-        report_content += "\n## Updated Concepts\n"
-        for c in (updated_concepts if updated_concepts else ["None"]):
-            report_content += f"- {c}\n"
-
-        report_content += "\n## Decisions\n"
-        for d in (decisions if decisions else ["None"]):
-            report_content += f"- {d}\n"
-
-        report_content += "\n## Discoveries\n"
-        for d in (discoveries if discoveries else ["None"]):
-            report_content += f"- {d}\n"
-
-        report_content += "\n## Open Questions\n"
-        for q in (open_questions if open_questions else ["None"]):
-            report_content += f"- {q}\n"
-
         with open(report_file, "w", encoding="utf-8") as f:
             f.write(report_content)
 
         return {
             "status": "success",
             "report_path": str(report_file),
-            "new_concepts": new_concepts,
-            "updated_concepts": updated_concepts,
-            "decisions": decisions,
-            "discoveries": discoveries,
-            "open_questions": open_questions
+            "knowledge_events": deduped_events
         }
 
+    def _load_concept_registry(self, project: str) -> Dict[str, Any]:
+        """Load project's state/concept_registry.json."""
+        project_dir = PROJECTS_DIR / project
+        reg_file = project_dir / "state" / "concept_registry.json"
+        if reg_file.exists():
+            try:
+                with open(reg_file, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                return {}
+        return {}
+
+    def _save_concept_registry(self, project: str, registry: Dict[str, Any]):
+        """Save project's state/concept_registry.json."""
+        project_dir = PROJECTS_DIR / project
+        reg_dir = project_dir / "state"
+        reg_dir.mkdir(parents=True, exist_ok=True)
+        reg_file = reg_dir / "concept_registry.json"
+        try:
+            with open(reg_file, "w", encoding="utf-8") as f:
+                json.dump(registry, f, indent=2)
+        except Exception as e:
+            print(f"Error saving concept registry: {e}", file=sys.stderr)
+
+    def _resolve_concept(self, project: str, term: str) -> Tuple[str, Dict[str, Any]]:
+        """
+        Resolve a term (canonical name or alias) against the registry.
+        Returns (concept_id, concept_data) if found, otherwise returns (new_id, new_data_stub).
+        """
+        registry = self._load_concept_registry(project)
+        term_clean = term.strip().lower()
+        
+        # 1. Direct match on canonical name or aliases
+        for cid, data in registry.items():
+            canonical = data.get("canonical_name", "").lower()
+            aliases = [a.lower() for a in data.get("aliases", [])]
+            if term_clean == canonical or term_clean in aliases:
+                return cid, data
+
+        # 2. Fast semantic/substring check
+        for cid, data in registry.items():
+            canonical = data.get("canonical_name", "").lower()
+            c_words = set(re.findall(r"\w+", canonical))
+            t_words = set(re.findall(r"\w+", term_clean))
+            if c_words and t_words and len(c_words.intersection(t_words)) >= max(1, min(len(c_words), len(t_words))):
+                if term not in data.get("aliases", []):
+                    data.setdefault("aliases", []).append(term)
+                    self._save_concept_registry(project, registry)
+                return cid, data
+
+        # 3. Create a new concept stub if not found
+        next_num = len(registry) + 1
+        new_id = f"concept_{next_num:03d}"
+        
+        canonical_name = re.sub(r"[^a-zA-Z0-9\s-]", "", term).strip().replace(" ", "-").lower()
+        if not canonical_name:
+            canonical_name = f"concept-{next_num}"
+            
+        new_data = {
+            "canonical_name": canonical_name,
+            "aliases": [term],
+            "status": "candidate",
+            "confidence": 1,
+            "evidence_count": 0,
+            "session_count": 0
+        }
+        
+        registry[new_id] = new_data
+        self._save_concept_registry(project, registry)
+        return new_id, new_data
+
     def materialize_concepts(self, project: str) -> Dict[str, Any]:
-        """Parse session learning reports, create or update kebab-case concept files with evolution frontmatter."""
+        """Parse session learning reports, update Concept Registry, and materialize validated concept nodes."""
         project_dir = PROJECTS_DIR / project
         if not project_dir.exists():
             return {"status": "error", "message": f"Project directory {project_dir} does not exist."}
@@ -1202,123 +1241,119 @@ project: {project}
         if date_match:
             date_str = date_match.group(1).strip()
 
-        new_concepts = []
-        updated_concepts = []
-        discoveries = []
-        decisions = []
+        # Parse YAML block of knowledge_events
+        knowledge_events = []
+        yaml_match = re.search(r"```yaml\n(.*?)\n```", content, re.DOTALL)
+        if yaml_match:
+            try:
+                import yaml
+                data = yaml.safe_load(yaml_match.group(1))
+                if isinstance(data, dict) and "knowledge_events" in data:
+                    knowledge_events = data["knowledge_events"]
+            except Exception as e:
+                print(f"Error parsing YAML from report: {e}", file=sys.stderr)
 
-        current_section = None
-        for line in content.split("\n"):
-            line_str = line.strip()
-            if not line_str:
-                continue
-            lower_line = line_str.lower()
-            if "## new concepts" in lower_line:
-                current_section = "new_concepts"
-                continue
-            elif "## updated concepts" in lower_line:
-                current_section = "updated_concepts"
-                continue
-            elif "## decisions" in lower_line:
-                current_section = "decisions"
-                continue
-            elif "## discoveries" in lower_line:
-                current_section = "discoveries"
-                continue
-            elif line_str.startswith("#"):
-                current_section = None
-                continue
+        if not knowledge_events:
+            return {"status": "success", "message": "No knowledge events found to materialize.", "materialized": []}
 
-            if line_str.startswith("-"):
-                clean = re.sub(r"^[-*\d\.\s\[\]x/]+", "", line_str).strip()
-                if not clean or clean.lower() == "none":
-                    continue
-                if current_section == "new_concepts":
-                    new_concepts.append(clean)
-                elif current_section == "updated_concepts":
-                    updated_concepts.append(clean)
-                elif current_section == "decisions":
-                    decisions.append(clean)
-                elif current_section == "discoveries":
-                    discoveries.append(clean)
-
-        all_concepts = list(set(new_concepts + updated_concepts))
+        registry = self._load_concept_registry(project)
         materialized_log = []
 
-        for concept in all_concepts:
-            slug = re.sub(r"[^a-zA-Z0-9\s-]", "", concept).strip().replace(" ", "-").lower()
-            if not slug:
-                continue
+        import yaml
+        # Process each event and update registry
+        for event in knowledge_events:
+            concept_name = event.get("concept", "General Learning")
+            event_type = event.get("type", "observation").lower()
+            evidence = event.get("evidence", "")
             
-            concept_file = concepts_dir / f"{slug}.md"
+            cid, cdata = self._resolve_concept(project, concept_name)
             
-            confidence = 1
-            evidence_count = 1
-            sessions_observed = 1
-            existing_body = ""
-            is_new = not concept_file.exists()
-
-            if not is_new:
-                try:
-                    existing_text = concept_file.read_text(encoding="utf-8")
-                    fm_match = re.match(r"^---\s*\n(.*?)\n---\s*\n(.*)$", existing_text, re.DOTALL)
-                    if fm_match:
-                        fm_text = fm_match.group(1)
-                        existing_body = fm_match.group(2).strip()
-                        
-                        conf_match = re.search(r"confidence:\s*(\d+)", fm_text)
-                        ev_match = re.search(r"evidence_count:\s*(\d+)", fm_text)
-                        sess_match = re.search(r"sessions_observed:\s*(\d+)", fm_text)
-                        
-                        if conf_match:
-                            confidence = min(5, int(conf_match.group(1)) + 1)
-                        if ev_match:
-                            evidence_count = int(ev_match.group(1)) + 1
-                        if sess_match:
-                            sessions_observed = int(sess_match.group(1)) + 1
-                    else:
-                        existing_body = existing_text.strip()
-                except Exception as e:
-                    print(f"Error parsing existing concept {slug}: {e}", file=sys.stderr)
-
-            learnings = []
-            for disc in discoveries:
-                if concept.lower() in disc.lower():
-                    learnings.append(f"- **Discovery**: {disc}")
-            for dec in decisions:
-                if concept.lower() in dec.lower():
-                    learnings.append(f"- **Decision**: {dec}")
-
-            if not learnings:
-                for disc in discoveries[:2]:
-                    learnings.append(f"- **Discovery**: {disc}")
-                for dec in decisions[:2]:
-                    learnings.append(f"- **Decision**: {dec}")
-
-            learnings_text = "\n".join(learnings)
+            cdata["evidence_count"] = cdata.get("evidence_count", 0) + (1 if evidence else 0)
+            cdata["session_count"] = cdata.get("session_count", 0) + 1
             
-            if is_new:
-                body_content = f"# {concept}\n\nThis concept represents durable knowledge distilled from working sessions.\n\n## Learnings ({date_str})\n{learnings_text}\n"
+            confidence = cdata.get("confidence", 1)
+            if event_type == "validation":
+                confidence = min(5, confidence + 1)
+            elif event_type == "failure":
+                confidence = max(1, confidence - 1)
+            cdata["confidence"] = confidence
+            
+            current_status = cdata.get("status", "candidate")
+            
+            if event_type == "deprecation":
+                new_status = "deprecated"
+            elif cdata["session_count"] >= 5 and cdata["confidence"] >= 4:
+                new_status = "canonical"
+            elif cdata["evidence_count"] >= 3 or current_status == "validated":
+                new_status = "validated"
+            elif cdata["session_count"] >= 2:
+                new_status = "emerging"
             else:
-                body_content = existing_body
-                if learnings_text:
-                    body_content += f"\n\n## Learnings ({date_str})\n{learnings_text}\n"
+                new_status = "candidate"
+                
+            cdata["status"] = new_status
+            
+            registry[cid] = cdata
+            self._save_concept_registry(project, registry)
 
-            new_concept_content = f"""---
-name: "{concept}"
-type: concept
-confidence: {confidence}
-evidence_count: {evidence_count}
-sessions_observed: {sessions_observed}
-last_updated: {date_str}
+            concept_file = concepts_dir / f"{cid}.md"
+            
+            if new_status in ["validated", "canonical"]:
+                existing_body = ""
+                is_new = not concept_file.exists()
+
+                if not is_new:
+                    try:
+                        existing_text = concept_file.read_text(encoding="utf-8")
+                        fm_match = re.match(r"^---\s*\n(.*?)\n---\s*\n(.*)$", existing_text, re.DOTALL)
+                        if fm_match:
+                            existing_body = fm_match.group(2).strip()
+                        else:
+                            existing_body = existing_text.strip()
+                    except Exception:
+                        pass
+
+                learnings_text = f"- **{event_type.title()}**: {evidence}" if evidence else ""
+                
+                if is_new:
+                    body_content = f"# {cdata['canonical_name'].replace('-', ' ').title()}\n\nThis concept is a validated organizational knowledge node.\n\n## Learnings ({date_str})\n{learnings_text}\n"
+                else:
+                    body_content = existing_body
+                    if learnings_text:
+                        body_content += f"\n\n## Learnings ({date_str})\n{learnings_text}\n"
+
+                fm_aliases = yaml.dump(cdata.get("aliases", []), default_flow_style=True).strip()
+                concept_content = f"""---
+concept_id: {cid}
+canonical_name: {cdata['canonical_name']}
+status: {new_status}
+confidence: {cdata['confidence']}
+evidence_count: {cdata['evidence_count']}
+session_count: {cdata['session_count']}
+aliases: {fm_aliases}
 ---
 {body_content}"""
 
-            try:
-                concept_file.write_text(new_concept_content.strip() + "\n", encoding="utf-8")
-                materialized_log.append(f"{'Created' if is_new else 'Updated'} concept: {slug} (confidence: {confidence})")
-            except Exception as e:
-                print(f"Failed to write concept file {concept_file}: {e}", file=sys.stderr)
+                try:
+                    concept_file.write_text(concept_content.strip() + "\n", encoding="utf-8")
+                    materialized_log.append(f"Materialized validated node: {cid} ({cdata['canonical_name']}) status={new_status}")
+                except Exception as e:
+                    print(f"Failed to materialize {cid}: {e}", file=sys.stderr)
+                    
+            elif new_status == "deprecated":
+                if concept_file.exists():
+                    try:
+                        concept_file.unlink()
+                        materialized_log.append(f"Archived/Deleted deprecated node: {cid} ({cdata['canonical_name']})")
+                    except Exception as e:
+                        print(f"Failed to delete deprecated node {cid}: {e}", file=sys.stderr)
+            else:
+                if concept_file.exists():
+                    try:
+                        concept_file.unlink()
+                    except Exception:
+                        pass
+                materialized_log.append(f"Registry updated: {cid} ({cdata['canonical_name']}) status={new_status} (Not materialized on disk)")
 
         return {
             "status": "success",
@@ -1326,7 +1361,7 @@ last_updated: {date_str}
         }
 
     def update_concept_graph(self, project: str) -> Dict[str, Any]:
-        """Analyze all concept nodes in a project and establish reciprocal bidirectional Obsidian-style [[wikilinks]]."""
+        """Analyze all materialized concept nodes in a project and establish reciprocal bidirectional ID-based links: [[concept_XXX|Canonical Name]]."""
         project_dir = PROJECTS_DIR / project
         if not project_dir.exists():
             return {"status": "error", "message": f"Project directory {project_dir} does not exist."}
@@ -1338,66 +1373,75 @@ last_updated: {date_str}
         if not concepts_dir.exists():
             return {"status": "success", "message": "No concepts directory exists yet.", "links_added_or_normalized": 0}
 
-        concept_files = list(concepts_dir.glob("**/*.md"))
+        concept_files = list(concepts_dir.glob("concept_*.md"))
         if not concept_files:
-            return {"status": "success", "message": "No concepts found to graph.", "links_added_or_normalized": 0}
+            return {"status": "success", "message": "No concept files found.", "links_added_or_normalized": 0}
 
+        registry = self._load_concept_registry(project)
         concepts_data = {}
+        
         for f in concept_files:
-            slug = f.stem.lower()
+            cid = f.stem
+            if cid not in registry:
+                continue
+                
             try:
                 text = f.read_text(encoding="utf-8")
-                name = slug.replace("-", " ").title()
-                name_match = re.search(r'name:\s*"([^"]+)"', text)
-                if not name_match:
-                    name_match = re.search(r"name:\s*([^\n]+)", text)
-                if name_match:
-                    name = name_match.group(1).strip()
+                cdata = registry[cid]
                 
-                links = set(re.findall(r"\[\[([^\]]+)\]\]", text))
-                links_slugs = {l.strip().replace(" ", "-").lower() for l in links}
+                links = set(re.findall(r"\[\[(concept_\d+)(?:\|[^\]]*)?\]\]", text))
                 
-                concepts_data[slug] = {
+                concepts_data[cid] = {
                     "path": f,
-                    "name": name,
+                    "name": cdata["canonical_name"].replace("-", " ").title(),
                     "text": text,
-                    "links": links_slugs
+                    "links": links
                 }
             except Exception:
                 pass
 
-        connections = {slug: set(data["links"]) for slug, data in concepts_data.items()}
+        connections = {cid: set(data["links"]) for cid, data in concepts_data.items()}
 
-        for slug_a, data_a in concepts_data.items():
+        for cid_a, data_a in concepts_data.items():
             text_lower = data_a["text"].lower()
             fm_match = re.match(r"^---\s*\n.*?\n---\s*\n(.*)$", data_a["text"], re.DOTALL)
             body_text = fm_match.group(1).lower() if fm_match else text_lower
 
-            for slug_b, data_b in concepts_data.items():
-                if slug_a == slug_b:
+            for cid_b, data_b in concepts_data.items():
+                if cid_a == cid_b:
                     continue
                 
-                name_b_lower = data_b["name"].lower()
-                slug_b_spaced = slug_b.replace("-", " ")
+                bdata = registry[cid_b]
+                b_canonical = bdata["canonical_name"].lower()
+                b_spaced = b_canonical.replace("-", " ")
                 
-                if re.search(rf"\b{re.escape(slug_b)}\b", body_text) or \
-                   re.search(rf"\b{re.escape(name_b_lower)}\b", body_text) or \
-                   re.search(rf"\b{re.escape(slug_b_spaced)}\b", body_text):
-                    connections[slug_a].add(slug_b)
+                matched = False
+                if re.search(rf"\b{re.escape(cid_b)}\b", body_text) or \
+                   re.search(rf"\b{re.escape(b_canonical)}\b", body_text) or \
+                   re.search(rf"\b{re.escape(b_spaced)}\b", body_text):
+                    matched = True
+                else:
+                    for alias in bdata.get("aliases", []):
+                        if re.search(rf"\b{re.escape(alias.lower())}\b", body_text):
+                            matched = True
+                            break
+                            
+                if matched:
+                    connections[cid_a].add(cid_b)
 
-        reciprocal_connections = {slug: set(conn) for slug, conn in connections.items()}
-        for slug_a, conns in connections.items():
-            for slug_b in conns:
-                if slug_b in reciprocal_connections:
-                    reciprocal_connections[slug_b].add(slug_a)
+        reciprocal_connections = {cid: set(conn) for cid, conn in connections.items()}
+        for cid_a, conns in connections.items():
+            for cid_b in conns:
+                if cid_b in reciprocal_connections:
+                    reciprocal_connections[cid_b].add(cid_a)
 
         links_added_count = 0
-        for slug, data in concepts_data.items():
+        for cid, data in concepts_data.items():
             filepath = data["path"]
             current_text = data["text"]
-            target_links = reciprocal_connections[slug]
+            target_links = reciprocal_connections[cid]
             
-            target_links = {l for l in target_links if l in concepts_data and l != slug}
+            target_links = {l for l in target_links if l in concepts_data and l != cid}
             
             if not target_links:
                 continue
@@ -1412,9 +1456,9 @@ last_updated: {date_str}
             body_clean = re.split(r"\n##\s+(?:Related Knowledge|Related)\b", body, flags=re.IGNORECASE)[0].strip()
             
             related_lines = []
-            for target_slug in sorted(target_links):
-                target_name = concepts_data[target_slug]["name"]
-                related_lines.append(f"- [[{target_slug}]] — {target_name}")
+            for target_cid in sorted(target_links):
+                target_name = registry[target_cid]["canonical_name"].replace("-", " ").title()
+                related_lines.append(f"- [[{target_cid}|{target_name}]] — {target_name}")
 
             related_section = "\n\n## Related Knowledge\n" + "\n".join(related_lines)
             new_content = header + body_clean + related_section + "\n"
@@ -1428,38 +1472,30 @@ last_updated: {date_str}
 
         return {
             "status": "success",
-            "message": f"Successfully validated and updated bidirectional links across {len(concept_files)} concept files.",
+            "message": f"Successfully updated bidirectional Graph links across {len(concept_files)} nodes using Concept IDs.",
             "links_added_or_normalized": links_added_count
         }
 
     def session_commit(self, project: str, conversation_text: str = "") -> Dict[str, Any]:
         """Master Proactive Orchestrator. Performs reflection, materialization, bidirectional linking, and indexing."""
-        # 1. Session Reflection
         reflection = self.reflect_session(project, conversation_text)
         if reflection["status"] == "error":
             return reflection
 
-        # 2. Concept Materialization
         materialize = self.materialize_concepts(project)
         if materialize["status"] == "error":
             return materialize
 
-        # 3. Graph Linking
         graph = self.update_concept_graph(project)
         if graph["status"] == "error":
             return graph
 
-        # 4. Index all changes in database
         index_stats = self.index_all(force=True)
 
         return {
             "status": "success",
             "report_path": reflection["report_path"],
-            "new_concepts": reflection["new_concepts"],
-            "updated_concepts": reflection["updated_concepts"],
-            "decisions": reflection["decisions"],
-            "discoveries": reflection["discoveries"],
-            "open_questions": reflection["open_questions"],
+            "knowledge_events": reflection["knowledge_events"],
             "materialized_log": materialize["materialized"],
             "links_updated": graph["links_added_or_normalized"],
             "index_stats": index_stats

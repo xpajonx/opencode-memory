@@ -224,22 +224,31 @@ def format_session_commit(project: str, chat: str = ""):
         print(TUIRenderer.render_panel("Session Commit Failure", [f"Error: {e}"], status="error"))
         sys.exit(1)
         
+    events = res.get("knowledge_events", [])
+    event_counts = {}
+    for ev in events:
+        t = ev.get("type", "observation")
+        event_counts[t] = event_counts.get(t, 0) + 1
+        
     lines = [
         f"Master session commit succeeded.",
         f"Report path: {Path(res['report_path']).name}",
         "",
-        "Extracted Knowledge:",
-        f"  New Concepts:      {', '.join(res['new_concepts']) if res['new_concepts'] else 'None'}",
-        f"  Updated Concepts:  {', '.join(res['updated_concepts']) if res['updated_concepts'] else 'None'}",
-        f"  Decisions Made:    {len(res['decisions'])} items",
-        f"  Discoveries Made:  {len(res['discoveries'])} items",
-        f"  Open Questions:    {len(res['open_questions'])} items",
+        "Extracted Knowledge Events:",
+    ]
+    if event_counts:
+        for t, count in sorted(event_counts.items()):
+            lines.append(f"  - {t.title()}: {count} events")
+    else:
+        lines.append("  - None")
+        
+    lines.extend([
         "",
         "Graph & Index Evolution:",
         f"  Materialized:      {len(res['materialized_log'])} concepts",
         f"  Bidirectional links: {res['links_updated']} links updated",
         f"  Vector Index stats: {res['index_stats']['new']} new, {res['index_stats']['updated']} updated chunks"
-    ]
+    ])
     print(TUIRenderer.render_panel("Session Commit Complete", lines, status="ok"))
 
 def format_reflect(project: str, chat: str = ""):
@@ -250,20 +259,17 @@ def format_reflect(project: str, chat: str = ""):
         print(TUIRenderer.render_panel("Reflection Failure", [f"Error: {e}"], status="error"))
         sys.exit(1)
         
+    events = res.get("knowledge_events", [])
     lines = [
         f"Session reflection generated report: {Path(res['report_path']).name}",
         "",
-        "New Concepts discovered:",
+        "Knowledge Events Extracted:",
     ]
-    for c in (res["new_concepts"] if res["new_concepts"] else ["None"]):
-        lines.append(f"  - {c}")
-    lines.append("Updated Concepts discovered:")
-    for c in (res["updated_concepts"] if res["updated_concepts"] else ["None"]):
-        lines.append(f"  - {c}")
-    lines.append(f"Decisions:   {len(res['decisions'])} items")
-    lines.append(f"Discoveries: {len(res['discoveries'])} items")
-    lines.append(f"Questions:   {len(res['open_questions'])} items")
-    
+    for ev in (events if events else []):
+        lines.append(f"  - [{ev.get('type', 'observation').upper()}] {ev.get('concept', 'General')} — {ev.get('evidence', '')}")
+    if not events:
+        lines.append("  - None")
+        
     print(TUIRenderer.render_panel("Session Reflection", lines, status="ok"))
 
 def format_materialize(project: str):
